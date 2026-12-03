@@ -1,0 +1,58 @@
+.execution-compare-dialog.operation-dialog-pane {
+    -fx-padding: 0;
+}
+
+.execution-compare-dialog > .header-panel,
+.execution-compare-dialog .operation-dialog-content {
+    -fx-padding: 0;
+    -fx-min-width: 0;
+}
+
+.execution-compare-dialog .execution-compare-heading {
+    -fx-padding: 0.9em 1.25em 0.85em 1.15em;
+    -fx-spacing: 0.2em;
+}
+
+.execution-compare-dialog .execution-compare-content {
+    -fx-padding: 0.95em 1.25em 1.15em;
+    -fx-spacing: 0.75em;
+}
+
+.execution-compare-dialog > .button-bar > .container {
+    -fx-padding: 0.55em 1.25em;
+}
+
+.execution-compare-dialog .execution-compare-picker {
+    -fx-alignment: center-left;
+    -fx-spacing: 0.5em;
+}
+
+.execution-compare-dialog .execution-compare-selector {
+    -fx-min-width: 0;
+    -fx-pref-height: 2.3em;
+}
+
+.execution-compare-dialog .execution-compare-grid {
+    -fx-hgap: 0.5em;
+    -fx-vgap: 0.18em;
+}
+
+.execution-compare-dialog .execution-compare-card,
+.execution-compare-dialog .execution-compare-empty {
+    -fx-padding: 0.65em 0.75em;
+    -fx-spacing: 0.22em;
+}
+
+.execution-compare-dialog .execution-compare-status {
+    -fx-padding: 0.16em 0.5em;
+}
+
+.execution-compare-dialog .execution-compare-group,
+.execution-compare-dialog .execution-compare-metric-label,
+.execution-compare-dialog .execution-compare-metric-value {
+    -fx-padding: 0.42em 0.56em;
+}
+
+.execution-compare-dialog .execution-compare-close {
+    -fx-padding: 0.32em 0.8em;
+}

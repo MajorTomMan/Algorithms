@@ -3,6 +3,7 @@ package com.majortom.algorithms.visualization.impl.controller;
 import com.majortom.algorithms.visualization.settings.FontSettingsService;
 import java.net.URL;
 import javafx.scene.Node;
+import javafx.scene.Parent;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.DialogPane;
@@ -15,9 +16,18 @@ final class OperationDialogTheme {
   private OperationDialogTheme() {}
 
   static void apply(Dialog<?> dialog) {
+    apply(dialog, null);
+  }
+
+  static void apply(Dialog<?> dialog, Parent scrollContent) {
     DialogPane pane = dialog.getDialogPane();
     addStylesheet(pane, THEME_PATH);
-    FONT_SETTINGS_SERVICE.apply(pane, FONT_SETTINGS_SERVICE.load());
+    var fontSettings = FONT_SETTINGS_SERVICE.load();
+    FONT_SETTINGS_SERVICE.apply(pane, fontSettings);
+    if (scrollContent != null) {
+      // ScrollPane attaches its content to the scene graph when the skin is created.
+      FONT_SETTINGS_SERVICE.refreshScriptFonts(scrollContent, fontSettings);
+    }
     addClasses(pane, "operation-dialog-pane");
     WorkbenchTheme.apply(pane);
     if (pane.getContent() != null) {

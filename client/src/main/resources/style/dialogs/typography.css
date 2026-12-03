@@ -1,0 +1,33 @@
+.execution-compare-dialog .execution-compare-title {
+    -fx-font-size: 1.17em;
+    -fx-font-weight: 800;
+}
+
+.execution-compare-dialog .execution-compare-run-title {
+    -fx-font-size: 1.04em;
+    -fx-font-weight: 700;
+}
+
+.execution-compare-dialog .execution-compare-subtitle,
+.execution-compare-dialog .execution-compare-meta,
+.execution-compare-dialog .execution-compare-status,
+.execution-compare-dialog .execution-compare-empty {
+    -fx-font-size: 0.86em;
+}
+
+.execution-compare-dialog .execution-compare-group,
+.execution-compare-dialog .execution-compare-kicker {
+    -fx-font-size: 0.8em;
+    -fx-font-weight: 700;
+}
+
+.execution-compare-dialog .execution-compare-metric-label,
+.execution-compare-dialog .execution-compare-selector,
+.execution-compare-dialog .execution-compare-close {
+    -fx-font-size: 0.9em;
+}
+
+.execution-compare-dialog .execution-compare-metric-value {
+    -fx-font-size: 0.95em;
+    -fx-font-weight: 600;
+}

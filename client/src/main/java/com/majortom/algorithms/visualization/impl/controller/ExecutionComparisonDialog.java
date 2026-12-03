@@ -14,32 +14,43 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.function.Function;
 import javafx.collections.FXCollections;
+import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
+import javafx.geometry.VPos;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
+import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.stage.Screen;
 import javafx.stage.Window;
 
 /** Presents the current execution beside one same-input history entry. */
 public final class ExecutionComparisonDialog {
   private static final String UNAVAILABLE = "—";
+  private static final double PREFERRED_WIDTH = 780.0;
+  private static final double SCREEN_MARGIN = 48.0;
+  private static final double HEADER_AND_FOOTER_SPACE = 180.0;
   private static final DateTimeFormatter RUN_TIME = DateTimeFormatter
       .ofPattern("MM-dd HH:mm:ss", Locale.ROOT)
       .withZone(ZoneId.systemDefault());
 
-  private static final List<MetricRow> METRICS = List.of(
-      new MetricRow("dialog.execution.compare.metric.status", ExecutionComparisonDialog::status),
-      new MetricRow("label.common.algorithm", ExecutionComparisonDialog::algorithm),
+  private static final List<MetricRow> ALGORITHM_METRICS = List.of(
       new MetricRow("label.workspace.metric.comparisons", ExecutionComparisonDialog::comparisons),
       new MetricRow("label.workspace.metric.swaps", ExecutionComparisonDialog::swaps),
       new MetricRow("label.workspace.metric.events", ExecutionComparisonDialog::events),
-      new MetricRow("label.workspace.metric.visual_frames", ExecutionComparisonDialog::frames),
+      new MetricRow("label.workspace.metric.visual_frames", ExecutionComparisonDialog::frames));
+
+  private static final List<MetricRow> PERFORMANCE_METRICS = List.of(
       new MetricRow("label.workspace.metric.event_span", ExecutionComparisonDialog::eventSpan),
       new MetricRow("label.workspace.metric.total_duration", ExecutionComparisonDialog::totalDuration),
       new MetricRow("label.workspace.metric.cpu_time", ExecutionComparisonDialog::cpuTime),
@@ -53,56 +64,88 @@ public final class ExecutionComparisonDialog {
     List<ClientExecutionRecord> entries = List.copyOf(records);
     ClientExecutionRecord current = entries.isEmpty() ? null : entries.getFirst();
     List<ClientExecutionRecord> candidates = entries.size() <= 1
-        ? List.of()
-        : entries.subList(1, entries.size());
+        ? List.of() : entries.subList(1, entries.size());
 
     Dialog<Void> dialog = new Dialog<>();
     if (owner != null) {
       dialog.initOwner(owner);
     }
-    dialog.setTitle(I18N.text("dialog.execution.compare.title"));
-    dialog.setHeaderText(I18N.text("dialog.execution.compare.header"));
-    dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
-
-    VBox content = new VBox(10);
-    ComboBox<ClientExecutionRecord> selector = candidates.isEmpty()
-        ? null
-        : historySelector(candidates);
-    if (!candidates.isEmpty()) {
-      content.getChildren().add(historyPicker(selector));
+    String title = I18N.text("dialog.execution.compare.title");
+    dialog.setTitle(title);
+    DialogPane pane = dialog.getDialogPane();
+    pane.getStyleClass().add("execution-compare-dialog");
+    pane.setHeader(dialogHeading(title, !candidates.isEmpty()));
+    pane.getButtonTypes().add(ButtonType.CLOSE);
+    if (pane.lookupButton(ButtonType.CLOSE) instanceof ButtonBase closeButton) {
+      closeButton.setText(I18N.text("action.execution.close"));
+      closeButton.getStyleClass().add("execution-compare-close");
     }
-    if (candidates.isEmpty()) {
-      Label hint = new Label(I18N.text("dialog.execution.compare.no_history"));
-      hint.setWrapText(true);
-      content.getChildren().add(hint);
+
+    VBox content = new VBox();
+    content.getStyleClass().add("execution-compare-content");
+    ComboBox<ClientExecutionRecord> selector = candidates.isEmpty() ? null : historySelector(candidates);
+    if (selector == null) {
+      content.getChildren().add(label(I18N.text("dialog.execution.compare.no_history"),
+          "execution-compare-empty"));
+    } else {
+      content.getChildren().add(historyPicker(selector));
     }
     if (current != null) {
       content.getChildren().add(comparisonSection(current, selector));
     }
 
-    dialog.getDialogPane().setContent(content);
-    OperationDialogTheme.apply(dialog);
+    Rectangle2D available = availableScreen(owner);
+    ScrollPane scrollPane = new ScrollPane(content);
+    scrollPane.getStyleClass().add("execution-compare-scroll");
+    scrollPane.setFitToWidth(true);
+    scrollPane.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+    double preferredHeight = current == null ? 110.0 : 500.0;
+    scrollPane.setPrefViewportHeight(Math.min(preferredHeight,
+        Math.max(1.0, available.getHeight() - HEADER_AND_FOOTER_SPACE)));
+    pane.setPrefWidth(Math.min(PREFERRED_WIDTH, Math.max(1.0, available.getWidth() - SCREEN_MARGIN)));
+    pane.setContent(scrollPane);
+    OperationDialogTheme.apply(dialog, content);
     dialog.show();
   }
 
-  private static ComboBox<ClientExecutionRecord> historySelector(
-      List<ClientExecutionRecord> candidates) {
+  private static VBox dialogHeading(String title, boolean hasHistory) {
+    VBox heading = new VBox(label(title, "execution-compare-title"));
+    heading.getStyleClass().add("execution-compare-heading");
+    if (hasHistory) {
+      heading.getChildren().add(label(I18N.text("dialog.execution.compare.header"),
+          "execution-compare-subtitle"));
+    }
+    return heading;
+  }
+
+  private static Rectangle2D availableScreen(Window owner) {
+    if (owner != null) {
+      List<Screen> screens = Screen.getScreensForRectangle(
+          owner.getX(), owner.getY(), owner.getWidth(), owner.getHeight());
+      if (!screens.isEmpty()) {
+        return screens.getFirst().getVisualBounds();
+      }
+    }
+    return Screen.getPrimary().getVisualBounds();
+  }
+
+  private static ComboBox<ClientExecutionRecord> historySelector(List<ClientExecutionRecord> candidates) {
     ComboBox<ClientExecutionRecord> selector = new ComboBox<>(
         FXCollections.observableArrayList(candidates));
+    selector.setMinWidth(0.0);
     selector.setMaxWidth(Double.MAX_VALUE);
-    selector.getStyleClass().add("dialog-input");
+    selector.getStyleClass().add("execution-compare-selector");
     selector.setCellFactory(list -> historyCell());
     selector.setButtonCell(historyCell());
     selector.getSelectionModel().selectLast();
-    return selector;
+    return WorkbenchTheme.applyControl(selector);
   }
 
   private static HBox historyPicker(ComboBox<ClientExecutionRecord> selector) {
-    Label label = new Label(I18N.text("dialog.execution.compare.select_history"));
-    label.getStyleClass().add("inspector-property-key");
-
-    HBox picker = new HBox(8, label, selector);
-    picker.setMaxWidth(Double.MAX_VALUE);
+    Label caption = label(I18N.text("dialog.execution.compare.select_history"), "execution-compare-kicker");
+    caption.setLabelFor(selector);
+    HBox picker = new HBox(caption, selector);
+    picker.getStyleClass().add("execution-compare-picker");
     HBox.setHgrow(selector, Priority.ALWAYS);
     return picker;
   }
@@ -117,86 +160,95 @@ public final class ExecutionComparisonDialog {
     };
   }
 
-  private static VBox comparisonSection(ClientExecutionRecord current,
+  private static GridPane comparisonSection(ClientExecutionRecord current,
       ComboBox<ClientExecutionRecord> selector) {
-    VBox section = new VBox(8);
-    section.getStyleClass().add("dialog-form-section");
-
+    boolean hasHistory = selector != null;
     GridPane grid = new GridPane();
-    grid.getStyleClass().add("inspector-property-grid");
-    grid.setHgap(14);
-    grid.setVgap(8);
+    grid.getStyleClass().add("execution-compare-grid");
+    grid.setMinWidth(0.0);
     grid.setMaxWidth(Double.MAX_VALUE);
-    addColumns(grid);
+    grid.getColumnConstraints().addAll(column(hasHistory ? 30 : 42), column(hasHistory ? 35 : 58));
 
-    Label currentHeader = heading(columnTitle("dialog.execution.compare.current", current));
-    Label historyHeader = heading(selector == null
-        ? UNAVAILABLE
-        : columnTitle("dialog.execution.compare.history", selector.getValue()));
-    grid.add(currentHeader, 1, 0);
-    grid.add(historyHeader, 2, 0);
-
-    List<Label> historyValues = new ArrayList<>(METRICS.size());
-    for (int index = 0; index < METRICS.size(); index++) {
-      MetricRow metric = METRICS.get(index);
-      int row = index + 1;
-      Label key = new Label(I18N.text(metric.labelKey()));
-      key.getStyleClass().add("inspector-property-key");
-      key.setWrapText(true);
-      Label currentValue = value(metric.value().apply(current));
-      Label historyValue = value(UNAVAILABLE);
-      grid.add(key, 0, row);
-      grid.add(currentValue, 1, row);
-      grid.add(historyValue, 2, row);
-      historyValues.add(historyValue);
+    RunCard currentCard = runCard("dialog.execution.compare.current");
+    currentCard.root().getStyleClass().add("execution-compare-card-current");
+    currentCard.show(current);
+    RunCard historyCard = hasHistory ? runCard("dialog.execution.compare.history") : null;
+    if (historyCard == null) {
+      grid.add(currentCard.root(), 0, 0, 2, 1);
+    } else {
+      grid.getColumnConstraints().add(column(35));
+      grid.add(currentCard.root(), 1, 0);
+      grid.add(historyCard.root(), 2, 0);
     }
 
-    section.getChildren().add(grid);
+    List<HistoryValue> historyValues = new ArrayList<>();
+    int row = addMetrics(grid, 1, "label.workspace.statistics.algorithm",
+        ALGORITHM_METRICS, current, hasHistory, historyValues);
+    addMetrics(grid, row, "label.workspace.statistics.performance",
+        PERFORMANCE_METRICS, current, hasHistory, historyValues);
     if (selector != null) {
-      Runnable refresh = () -> {
-        ClientExecutionRecord history = selector.getValue();
-        historyHeader.setText(history == null
-            ? UNAVAILABLE
-            : columnTitle("dialog.execution.compare.history", history));
-        for (int index = 0; index < METRICS.size(); index++) {
-          historyValues.get(index).setText(METRICS.get(index).value().apply(history));
-        }
-      };
-      selector.valueProperty().addListener((observable, oldValue, newValue) -> refresh.run());
-      refresh.run();
+      selector.valueProperty().addListener((observable, before, after) ->
+          updateHistory(historyCard, historyValues, after));
+      updateHistory(historyCard, historyValues, selector.getValue());
     }
-    return section;
+    return grid;
   }
 
-  private static void addColumns(GridPane grid) {
-    ColumnConstraints key = new ColumnConstraints();
-    key.setMinWidth(138);
-    key.setPrefWidth(154);
-    ColumnConstraints current = new ColumnConstraints();
-    current.setMinWidth(190);
-    current.setHgrow(Priority.ALWAYS);
-    ColumnConstraints history = new ColumnConstraints();
-    history.setMinWidth(190);
-    history.setHgrow(Priority.ALWAYS);
-    grid.getColumnConstraints().addAll(key, current, history);
+  private static int addMetrics(GridPane grid, int row, String titleKey, List<MetricRow> metrics,
+      ClientExecutionRecord current, boolean hasHistory, List<HistoryValue> historyValues) {
+    grid.add(label(I18N.text(titleKey), "execution-compare-group"), 0, row++, hasHistory ? 3 : 2, 1);
+    for (MetricRow metric : metrics) {
+      grid.add(label(I18N.text(metric.labelKey()), "execution-compare-metric-label"), 0, row);
+      grid.add(metricValue(metric.value().apply(current)), 1, row);
+      if (hasHistory) {
+        Label value = metricValue(UNAVAILABLE);
+        grid.add(value, 2, row);
+        historyValues.add(new HistoryValue(value, metric));
+      }
+      row++;
+    }
+    return row;
   }
 
-  private static Label heading(String text) {
+  private static void updateHistory(RunCard card, List<HistoryValue> values, ClientExecutionRecord history) {
+    card.show(history);
+    for (HistoryValue value : values) {
+      value.label().setText(value.metric().value().apply(history));
+    }
+  }
+
+  private static ColumnConstraints column(int percent) {
+    ColumnConstraints column = new ColumnConstraints();
+    column.setMinWidth(0.0);
+    column.setPercentWidth(percent);
+    return column;
+  }
+
+  private static RunCard runCard(String roleKey) {
+    Label name = label(UNAVAILABLE, "execution-compare-run-title");
+    Label meta = label(UNAVAILABLE, "execution-compare-meta");
+    Label status = label(UNAVAILABLE, "execution-compare-status");
+    status.setMaxWidth(Region.USE_PREF_SIZE);
+    VBox card = new VBox(label(I18N.text(roleKey), "execution-compare-kicker"), name, meta, status);
+    card.getStyleClass().add("execution-compare-card");
+    card.setMinWidth(0.0);
+    GridPane.setValignment(card, VPos.TOP);
+    return new RunCard(card, name, meta, status);
+  }
+
+  private static Label label(String text, String styleClass) {
     Label label = new Label(text);
-    label.getStyleClass().add("dialog-section-title");
+    label.getStyleClass().add(styleClass);
     label.setWrapText(true);
-    return label;
-  }
-
-  private static Label value(String text) {
-    Label label = new Label(text);
-    label.setWrapText(true);
+    label.setMinWidth(0.0);
     label.setMaxWidth(Double.MAX_VALUE);
     return label;
   }
 
-  private static String columnTitle(String key, ClientExecutionRecord record) {
-    return I18N.text(key) + " · " + algorithm(record) + " · " + shortRunId(record);
+  private static Label metricValue(String text) {
+    Label label = label(text, "execution-compare-metric-value");
+    label.setAlignment(Pos.CENTER_RIGHT);
+    return label;
   }
 
   private static String historyItemText(ClientExecutionRecord record) {
@@ -294,4 +346,15 @@ public final class ExecutionComparisonDialog {
   }
 
   private record MetricRow(String labelKey, Function<ClientExecutionRecord, String> value) {}
+
+  private record HistoryValue(Label label, MetricRow metric) {}
+
+  private record RunCard(VBox root, Label algorithmName, Label metadata, Label statusLabel) {
+    void show(ClientExecutionRecord record) {
+      algorithmName.setText(algorithm(record));
+      metadata.setText(record == null ? UNAVAILABLE
+          : RUN_TIME.format(record.recording().events().getFirst().timestamp()) + " · " + shortRunId(record));
+      statusLabel.setText(status(record));
+    }
+  }
 }

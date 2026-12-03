@@ -22,7 +22,7 @@
 
 | 目录 | 作用区域与文件 |
 | --- | --- |
-| `dialogs/` | 操作对话框：`theme.css` |
+| `dialogs/` | 操作对话框和执行对比：`theme.css`、`typography.css`、`layout.css` |
 | `catalog/` | 结构与算法目录：`theme.css` |
 | `shell/` | 顶栏、工作区、导航：`theme.css`、`navigation.css`、`typography.css`、`layout.css`、`header-layout.css` |
 | `controls/` | 左侧操作面板：`theme.css`、`typography.css`、`layout.css` |

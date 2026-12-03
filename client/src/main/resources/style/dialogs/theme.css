@@ -34,3 +34,123 @@
 .dialog-input {
     -fx-font-size: 1.08em;
 }
+
+/* The comparison is part of the light statistics workspace. */
+.operation-dialog-pane.execution-compare-dialog {
+    -compare-surface: #ffffff;
+    -compare-subtle: #f7f8fa;
+    -compare-rule: #e1e4e8;
+    -compare-ink: #171a1f;
+    -compare-muted: #5c646d;
+    -compare-accent: #f51b23;
+    -fx-background-color: -compare-surface;
+    -fx-background-insets: 0;
+    -fx-border-color: -compare-rule;
+}
+
+.execution-compare-dialog > .header-panel,
+.execution-compare-dialog > .content,
+.execution-compare-dialog .execution-compare-scroll,
+.execution-compare-dialog .execution-compare-scroll > .viewport,
+.execution-compare-dialog .execution-compare-content {
+    -fx-background-color: -compare-surface;
+    -fx-background-insets: 0;
+}
+
+.execution-compare-dialog .execution-compare-heading,
+.execution-compare-dialog > .button-bar > .container {
+    -fx-background-color: -compare-subtle;
+}
+
+.execution-compare-dialog .execution-compare-heading {
+    -fx-border-color: transparent transparent -compare-rule -compare-accent;
+    -fx-border-width: 0 0 1px 4px;
+}
+
+.execution-compare-dialog > .button-bar > .container {
+    -fx-border-color: -compare-rule transparent transparent transparent;
+    -fx-border-width: 1px 0 0 0;
+}
+
+.execution-compare-dialog .execution-compare-title,
+.execution-compare-dialog .execution-compare-run-title,
+.execution-compare-dialog .execution-compare-metric-value {
+    -fx-text-fill: -compare-ink;
+}
+
+.execution-compare-dialog .execution-compare-subtitle,
+.execution-compare-dialog .execution-compare-meta,
+.execution-compare-dialog .execution-compare-kicker,
+.execution-compare-dialog .execution-compare-status,
+.execution-compare-dialog .execution-compare-group,
+.execution-compare-dialog .execution-compare-metric-label,
+.execution-compare-dialog .execution-compare-empty {
+    -fx-text-fill: -compare-muted;
+}
+
+.execution-compare-dialog .execution-compare-card,
+.execution-compare-dialog .execution-compare-empty {
+    -fx-background-color: -compare-subtle;
+    -fx-background-radius: 6px;
+    -fx-border-color: -compare-rule;
+    -fx-border-radius: 6px;
+    -fx-border-width: 1px;
+}
+
+.execution-compare-dialog .execution-compare-card-current {
+    -fx-background-color: -compare-surface;
+    -fx-border-color: -compare-rule -compare-rule -compare-rule -compare-accent;
+    -fx-border-width: 1px 1px 1px 3px;
+}
+
+.execution-compare-dialog .execution-compare-status {
+    -fx-background-color: #edf0f3;
+    -fx-background-radius: 999px;
+}
+
+.execution-compare-dialog .execution-compare-group {
+    -fx-background-color: -compare-subtle;
+    -fx-border-color: -compare-rule transparent -compare-rule transparent;
+    -fx-border-width: 1px 0 1px 0;
+}
+
+.execution-compare-dialog .execution-compare-metric-label,
+.execution-compare-dialog .execution-compare-metric-value {
+    -fx-border-color: transparent transparent -compare-rule transparent;
+    -fx-border-width: 0 0 1px 0;
+}
+
+.execution-compare-dialog .execution-compare-selector,
+.execution-compare-dialog .execution-compare-close {
+    -fx-background-color: -compare-surface;
+    -fx-background-insets: 0;
+    -fx-background-radius: 3px;
+    -fx-border-color: -compare-rule;
+    -fx-border-radius: 3px;
+    -fx-border-width: 1px;
+    -fx-text-fill: -compare-ink;
+}
+
+.execution-compare-dialog .execution-compare-selector .list-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: -compare-ink;
+}
+
+.execution-compare-dialog .execution-compare-selector > .arrow-button,
+.execution-compare-dialog .execution-compare-scroll > .corner {
+    -fx-background-color: transparent;
+}
+
+.execution-compare-dialog .execution-compare-selector > .arrow-button > .arrow {
+    -fx-background-color: -compare-muted;
+}
+
+.execution-compare-dialog .execution-compare-close:hover {
+    -fx-background-color: #eff1f4;
+}
+
+.execution-compare-dialog .execution-compare-selector:focused,
+.execution-compare-dialog .execution-compare-selector:showing,
+.execution-compare-dialog .execution-compare-close:focused {
+    -fx-border-color: -compare-accent;
+}
