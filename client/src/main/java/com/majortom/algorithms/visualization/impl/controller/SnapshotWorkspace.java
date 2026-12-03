@@ -162,20 +162,21 @@ final class SnapshotWorkspace {
         else selectedSnapshotIds.put(moduleId, snapshotId);
     }
 
-    void renderInputSource(String moduleId) {
+    void renderInputSource(String moduleId, boolean preset) {
         SnapshotAlgorithmInputSupport<?> support = inputSupport.get();
         boolean hasSaved = moduleId != null && !structureSnapshotStore.snapshots(moduleId).isEmpty();
         if (savedInputBtn != null) savedInputBtn.setDisable(!hasSaved || support == null);
         if (currentInputBtn != null) currentInputBtn.setDisable(support == null);
         String snapshotId = support == null ? null : support.algorithmInputSnapshotId();
-        boolean current = support != null && snapshotId == null;
+        boolean current = !preset && support != null && snapshotId == null;
+        boolean saved = !preset && support != null && snapshotId != null;
         if (currentInputBtn != null) {
             currentInputBtn.pseudoClassStateChanged(SELECTED, current);
             currentInputBtn.setText(inputSourceButtonText("label.workspace.algorithm.input.current_button", current));
         }
         if (savedInputBtn != null) {
-            savedInputBtn.pseudoClassStateChanged(SELECTED, support != null && !current);
-            savedInputBtn.setText(inputSourceButtonText("label.workspace.algorithm.input.saved_button", support != null && !current));
+            savedInputBtn.pseudoClassStateChanged(SELECTED, saved);
+            savedInputBtn.setText(inputSourceButtonText("label.workspace.algorithm.input.saved_button", saved));
         }
     }
 

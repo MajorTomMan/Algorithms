@@ -1,5 +1,6 @@
 package com.majortom.algorithms.visualization.impl.controller;
 
+import com.majortom.algorithms.algorithm.graph.impl.ShortestPath;
 import com.majortom.algorithms.core.metadata.StructureIds;
 import com.majortom.algorithms.telemetry.api.TelemetryDomain;
 import com.majortom.algorithms.telemetry.memory.analysis.StructureFootprint;
@@ -34,6 +35,7 @@ import com.majortom.algorithms.visualization.navigation.FamilyEntry;
 import com.majortom.algorithms.visualization.navigation.FamilyNavigator;
 import com.majortom.algorithms.visualization.structure.InMemoryStructureSnapshotStore;
 import com.majortom.algorithms.core.domain.execution.ExecutionLifecycleEvent;
+import com.majortom.algorithms.core.domain.execution.RunCompletedEvent;
 import com.majortom.algorithms.core.metadata.StructureModule;
 import com.majortom.algorithms.core.runtime.EventEnvelope;
 import com.majortom.algorithms.core.event.algorithm.AlgorithmEvent;
@@ -2030,6 +2032,8 @@ public class MainController implements Initializable {
         String moduleName = familyName(activeDefinition.id());
         structureWorkspaceSubtitleLabel.setText(moduleName);
         algorithmWorkspaceSubtitleLabel.setText(moduleName);
+        algorithmControlsTitleLabel.setText(activeDefinition.id().toUpperCase(Locale.ROOT)
+                + " / " + familyIndex(activeDefinition.id()));
         refreshSnapshotCards();
         refreshAlgorithmInputSource();
         refreshStructureSummary();
@@ -2175,7 +2179,9 @@ public class MainController implements Initializable {
 
     private void refreshAlgorithmInputSource() {
         if (snapshotWorkspace == null) return;
-        snapshotWorkspace.renderInputSource(activeDefinition == null ? null : activeDefinition.id());
+        boolean preset = currentSubController instanceof GraphController graphController
+                && graphController.usesRoadPreset();
+        snapshotWorkspace.renderInputSource(activeDefinition == null ? null : activeDefinition.id(), preset);
     }
 
     private StructureSnapshotSupport<?> currentSnapshotSupport() {
@@ -2490,6 +2496,9 @@ public class MainController implements Initializable {
     }
 
     private void wireAlgorithmSelection() {
+        if (currentSubController instanceof GraphController graphController) {
+            graphController.setRoadInputListener(this::refreshAlgorithmInputSource);
+        }
         if (currentSubController instanceof AlgorithmSelectionSupport support) {
             support.setAlgorithmSelectionListener(this::handleAlgorithmSelectionChanged);
         }
@@ -2539,6 +2548,7 @@ public class MainController implements Initializable {
             if (playbackShell != null) playbackShell.refresh();
             return;
         }
+        String result = currentSubController.latestResultText();
         EventEnvelope current = currentSubController.currentPresentationEvent();
         if (current == null) {
             if (currentStepOverlay != null) {
@@ -2558,14 +2568,25 @@ public class MainController implements Initializable {
             }
             updateVisualizationObstruction(showStep);
             if (showStep) {
+                boolean routeResult = ShortestPath.ID.equals(current.operationId())
+                        && current.event() instanceof RunCompletedEvent
+                        && "COMPLETED".equals(currentSubController.latestExecutionStatus());
                 String kind = WorkbenchEventText.eventDisplayName(current);
+                String detail = WorkbenchEventText.describeCurrentStep(current);
+                if (routeResult) {
+                    kind = I18N.text("label.graph.route.completed");
+                    String[] lines = result.split("\\R", 3);
+                    detail = lines[0];
+                    if (lines.length > 1) {
+                        detail += "\n" + lines[1];
+                    }
+                }
                 if (currentStepSequenceLabel != null) currentStepSequenceLabel.setText(String.format(Locale.ROOT, "#%04d", current.sequence()));
                 if (currentStepKindLabel != null) currentStepKindLabel.setText(kind);
-                if (currentStepDetailLabel != null) currentStepDetailLabel.setText(WorkbenchEventText.describeCurrentStep(current));
+                if (currentStepDetailLabel != null) currentStepDetailLabel.setText(detail);
             }
             if (timelineCursorLabel != null) timelineCursorLabel.setVisible(false);
         }
-        String result = currentSubController.latestResultText();
         if (resultLabel != null) resultLabel.setText(result);
         if (resultPreviewLabel != null) resultPreviewLabel.setText(result);
         // A structural/lifecycle step already refreshes memory in refreshStructureSummary().

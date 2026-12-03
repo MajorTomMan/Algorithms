@@ -350,7 +350,7 @@
                         <VBox spacing="2" styleClass="structure-identity-block">
                             <Label fx:id="algorithmWorkspaceSubtitleLabel" text="ALGORITHM"
                                 styleClass="structure-identity-title" />
-                            <Label fx:id="algorithmControlsTitleLabel" text="TREE / 05"
+                            <Label fx:id="algorithmControlsTitleLabel"
                                 styleClass="structure-identity-meta" />
                         </VBox>
                         <Separator />

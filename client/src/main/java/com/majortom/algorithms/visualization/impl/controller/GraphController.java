@@ -1,5 +1,7 @@
 package com.majortom.algorithms.visualization.impl.controller;
 
+import com.majortom.algorithms.algorithm.graph.impl.ShortestPath;
+import com.majortom.algorithms.algorithm.graph.model.City;
 import com.majortom.algorithms.core.statistics.MetricKeys;
 import com.majortom.algorithms.core.metadata.StructureIds;
 import com.majortom.algorithms.core.metadata.GraphDirection;
@@ -35,11 +37,16 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
+import javafx.scene.layout.VBox;
+import javafx.util.StringConverter;
 
 import com.majortom.algorithms.visualization.impl.controller.GraphBatchParser.GraphBatch;
+import java.math.BigDecimal;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.ResourceBundle;
@@ -69,6 +76,10 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         implements AlgorithmSelectionSupport, StructureSnapshotSupport<GraphSnapshot<Object>>,
         SnapshotAlgorithmInputSupport<GraphSnapshot<Object>>, RuntimeValueTypeSupport {
 
+    private static final String WORKBENCH_INPUT = "workbench";
+    private static final List<String> ROAD_SOURCES = List.of(
+            WORKBENCH_INPUT, "province", "city", "district", "mixed", "demo");
+
     private Graph<Object> undirectedGraph;
     private Graph<Object> directedGraph;
     private GraphDirection activeDirection = GraphDirection.UNDIRECTED;
@@ -84,6 +95,11 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     private Consumer<Selection> selectionListener = ignored -> { };
     private Consumer<String> algorithmSelectionListener = ignored -> { };
     private AlgorithmSelectorBinder algorithmBinder;
+    private Runnable roadInputListener = () -> {};
+    private ShortestPath.RoadDataset roadDataset;
+    private GraphSnapshot<City> roadPresetSnapshot;
+    private int roadPresetDirection;
+    private boolean updatingRouteControls;
 
     @FXML private Label structureLabel;
     @FXML private ComboBox<String> structureSelector;
@@ -103,6 +119,16 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     @FXML private Button deleteEdgeBtn;
     @FXML private Button setWeightBtn;
     @FXML private Button runBtn;
+    @FXML private VBox routeOptions;
+    @FXML private Label routeSourceLabel;
+    @FXML private Label routeDirectionLabel;
+    @FXML private Label routeFromLabel;
+    @FXML private Label routeToLabel;
+    @FXML private Label routeInputHint;
+    @FXML private ComboBox<String> routeSourceSelector;
+    @FXML private ComboBox<String> routeDirectionSelector;
+    @FXML private ComboBox<City> routeFromSelector;
+    @FXML private ComboBox<City> routeToSelector;
 
     public GraphController(RenderContext renderContext) {
         super(new GraphVisualizer(), new GraphPresenter(), "/fxml/GraphControls.fxml", renderContext);
@@ -117,6 +143,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     @Override
     public void initialize(URL location, ResourceBundle resources) {
         super.initialize(location, resources);
+        bindRouteSelectors();
         bindSelectors();
         if (weightField != null && weightField.getText().isBlank()) {
             weightField.setText("1");
@@ -149,6 +176,10 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         if (algorithmId == null) {
             return;
         }
+        if (ShortestPath.ID.equals(algorithmId)) {
+            runShortestPath();
+            return;
+        }
         AlgorithmDescriptor descriptor = AlgorithmCatalog.graphDescriptor(runtimeValueType, algorithmId);
         GraphSnapshot<Object> inputSnapshot = selectedAlgorithmSnapshot();
         GraphStructure<Object> inputGraph = Graph.fromSnapshot(inputSnapshot);
@@ -171,6 +202,247 @@ public final class GraphController extends BaseModuleController<GraphViewState>
                 inputSnapshot,
                 () -> descriptor.invoke(inputGraph),
                 () -> new GraphEventReducer(initialPresentation));
+    }
+
+    private void runShortestPath() {
+        refreshRouteControls(false);
+        City from = routeFromSelector.getValue();
+        City to = routeToSelector.getValue();
+        GraphSnapshot<City> snapshot = routeInputSnapshot();
+        if (snapshot == null || from == null || to == null) {
+            return;
+        }
+        Graph<City> inputGraph = Graph.fromSnapshot(snapshot);
+        Map<String, String> names = new HashMap<>();
+        for (GraphSnapshot.Vertex<City> vertex : snapshot.vertices()) {
+            names.put(vertex.value().id(), vertex.value().name());
+        }
+        startAlgorithm(ShortestPath.ID, snapshot, () -> {
+            var result = new ShortestPath().find(inputGraph, from.id(), to.id());
+            if (result.isEmpty()) {
+                return I18N.text("message.graph.route.unreachable", from.name(), to.name());
+            }
+            ShortestPath.Route route = result.orElseThrow();
+            List<String> stops = new ArrayList<>();
+            for (String id : route.cityIds()) {
+                stops.add(names.get(id));
+            }
+            String summary = I18N.text("message.graph.route.result", String.join(" → ", stops),
+                    formatRouteDistance(route.distance()), route.legs().size());
+            if (route.legs().isEmpty()) {
+                return summary;
+            }
+            List<String> legs = new ArrayList<>();
+            for (ShortestPath.Leg leg : route.legs()) {
+                String id = leg.roadId();
+                if (id == null) {
+                    id = "#" + leg.edgeId();
+                }
+                legs.add(id + " (" + formatRouteDistance(leg.distance()) + ")");
+            }
+            return summary + "\n" + I18N.text("message.graph.route.legs", String.join(" → ", legs));
+        }, () -> new GraphEventReducer(snapshot));
+    }
+
+    private static String formatRouteDistance(double distance) {
+        return BigDecimal.valueOf(distance).stripTrailingZeros().toPlainString();
+    }
+
+    public boolean usesRoadPreset() {
+        return ShortestPath.ID.equals(selectedAlgorithmId()) && routeSourceSelector != null
+                && routeSourceSelector.getValue() != null
+                && !WORKBENCH_INPUT.equals(routeSourceSelector.getValue());
+    }
+
+    public void setRoadInputListener(Runnable listener) {
+        roadInputListener = Objects.requireNonNull(listener, "listener");
+    }
+
+    private void bindRouteSelectors() {
+        routeSourceSelector.getItems().setAll(ROAD_SOURCES);
+        localizeChoiceCells(routeSourceSelector, id -> I18N.text("label.graph.route.source." + id));
+        routeDirectionSelector.getItems().setAll(
+                "label.graph.structure.directed", "label.graph.structure.undirected");
+        localizeChoiceCells(routeDirectionSelector, I18N::text);
+        String initial = System.getenv("ALGORITHMS_ROAD_DATASET");
+        if (initial == null || !ROAD_SOURCES.contains(initial)) {
+            initial = WORKBENCH_INPUT;
+        }
+        routeSourceSelector.setValue(initial);
+        routeDirectionSelector.getSelectionModel().select(0);
+        bindRouteCitySelector(routeFromSelector);
+        bindRouteCitySelector(routeToSelector);
+        routeOptions.disableProperty().bind(runningProperty());
+        routeSourceSelector.valueProperty().addListener((value, before, after) -> {
+            roadDataset = null;
+            roadPresetSnapshot = null;
+            if (!updatingRouteControls) {
+                routeSettingsChanged(true);
+            }
+        });
+        routeDirectionSelector.valueProperty().addListener((value, before, after) -> {
+            if (!updatingRouteControls && usesRoadPreset()) {
+                roadPresetDirection = routeDirectionSelector.getSelectionModel().getSelectedIndex();
+                roadPresetSnapshot = null;
+                routeSettingsChanged(false);
+            }
+        });
+        routeFromSelector.valueProperty().addListener((value, before, after) -> {
+            if (!updatingRouteControls) {
+                routeSettingsChanged(false);
+            }
+        });
+        routeToSelector.valueProperty().addListener((value, before, after) -> {
+            if (!updatingRouteControls) {
+                routeSettingsChanged(false);
+            }
+        });
+        if (!WORKBENCH_INPUT.equals(initial)) {
+            routeFromSelector.getProperties().put("defaultId", Objects.toString(System.getenv("ALGORITHMS_ROAD_FROM"), ""));
+            routeToSelector.getProperties().put("defaultId", Objects.toString(System.getenv("ALGORITHMS_ROAD_TO"), ""));
+        }
+    }
+
+    private void bindRouteCitySelector(ComboBox<City> selector) {
+        selector.setConverter(new StringConverter<>() {
+            @Override public String toString(City city) {
+                if (city == null) {
+                    return "";
+                }
+                return city.name() + " · " + city.id();
+            }
+
+            @Override public City fromString(String text) {
+                return null;
+            }
+        });
+    }
+
+    private void routeSettingsChanged(boolean resetEndpoints) {
+        invalidateExecutionForInputChange();
+        refreshRouteControls(resetEndpoints);
+        showAlgorithmState();
+        roadInputListener.run();
+    }
+
+    private void useWorkbenchRoadSource() {
+        if (routeSourceSelector != null && !WORKBENCH_INPUT.equals(routeSourceSelector.getValue())) {
+            updatingRouteControls = true;
+            try {
+                routeSourceSelector.setValue(WORKBENCH_INPUT);
+            } finally {
+                updatingRouteControls = false;
+            }
+        }
+    }
+
+    private GraphSnapshot<City> routeInputSnapshot() {
+        if (usesRoadPreset()) {
+            return roadPresetSnapshot;
+        }
+        GraphSnapshot<Object> input = selectedAlgorithmSnapshot();
+        List<GraphSnapshot.Vertex<City>> vertices = new ArrayList<>();
+        for (GraphSnapshot.Vertex<Object> vertex : input.vertices()) {
+            vertices.add(new GraphSnapshot.Vertex<>(vertex.id(), City.class.cast(vertex.value())));
+        }
+        return new GraphSnapshot<>(input.direction(), vertices, input.edges());
+    }
+
+    private void refreshRouteControls(boolean resetEndpoints) {
+        if (routeOptions == null) {
+            return;
+        }
+        boolean shortestPath = ShortestPath.ID.equals(selectedAlgorithmId());
+        setVisibleManaged(routeOptions, shortestPath);
+        if (!shortestPath) {
+            return;
+        }
+        boolean preset = usesRoadPreset();
+        updatingRouteControls = true;
+        try {
+            routeDirectionSelector.setDisable(!preset);
+            GraphSnapshot<City> input;
+            try {
+                if (preset) {
+                    routeDirectionSelector.getSelectionModel().select(roadPresetDirection);
+                    if (roadDataset == null) {
+                        roadDataset = ShortestPath.loadDataset(routeSourceSelector.getValue());
+                    }
+                    if (roadPresetSnapshot == null) {
+                        GraphDirection direction = GraphDirection.DIRECTED;
+                        if (routeDirectionSelector.getSelectionModel().getSelectedIndex() == 1) {
+                            direction = GraphDirection.UNDIRECTED;
+                        }
+                        roadPresetSnapshot = roadDataset.createGraph(direction).snapshot();
+                    }
+                } else {
+                    int index = 1;
+                    if (selectedAlgorithmSnapshot().direction().isDirected()) {
+                        index = 0;
+                    }
+                    routeDirectionSelector.getSelectionModel().select(index);
+                }
+                input = routeInputSnapshot();
+            } catch (RuntimeException error) {
+                routeInputHint.setText(I18N.text("message.graph.route.load_failed", error.getMessage()));
+                routeFromSelector.getItems().clear();
+                routeFromSelector.setValue(null);
+                routeToSelector.getItems().clear();
+                routeToSelector.setValue(null);
+                return;
+            }
+            List<City> cities = new ArrayList<>();
+            for (GraphSnapshot.Vertex<City> vertex : input.vertices()) {
+                cities.add(vertex.value());
+            }
+            String from = null;
+            String to = null;
+            if (preset) {
+                from = roadDataset.fromId();
+                to = roadDataset.toId();
+            }
+            updateRouteCitySelector(routeFromSelector, cities, from, 0, resetEndpoints);
+            updateRouteCitySelector(routeToSelector, cities, to, Math.min(1, cities.size() - 1), resetEndpoints);
+            String hint = "message.graph.route.current";
+            if (cities.isEmpty()) {
+                hint = "message.graph.route.empty";
+            } else if (preset) {
+                hint = "message.graph.route.preset";
+            } else if (algorithmInputSnapshot != null) {
+                hint = "message.graph.route.snapshot";
+            }
+            routeInputHint.setText(I18N.text(hint));
+        } finally {
+            updatingRouteControls = false;
+        }
+    }
+
+    private void updateRouteCitySelector(ComboBox<City> selector, List<City> cities,
+            String defaultId, int fallbackIndex, boolean reset) {
+        City before = selector.getValue();
+        if (!cities.equals(selector.getItems())) {
+            selector.getItems().setAll(cities);
+        }
+        if (!reset && before != null && cities.contains(before)) {
+            selector.setValue(before);
+            return;
+        }
+        String launchId = (String) selector.getProperties().remove("defaultId");
+        if (launchId != null && !launchId.isBlank() && usesRoadPreset()) {
+            defaultId = launchId;
+        }
+        for (City city : cities) {
+            if (city.id().equals(defaultId)) {
+                selector.setValue(city);
+                return;
+            }
+        }
+        if (cities.isEmpty()) {
+            selector.getSelectionModel().clearSelection();
+            selector.setValue(null);
+        } else {
+            selector.getSelectionModel().select(fallbackIndex);
+        }
     }
 
     @Override
@@ -473,6 +745,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
 
     private void renderGraph() {
         renderStructureState(GraphViewState.initial(currentSnapshot()));
+        refreshRouteControls(false);
     }
 
     @Override
@@ -508,13 +781,17 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             activateDirection(GraphDirection.UNDIRECTED);
         }
         algorithmInputSnapshot = snapshot;
+        useWorkbenchRoadSource();
         invalidateExecutionForInputChange();
+        refreshRouteControls(true);
     }
 
     @Override
     public void useCurrentStructureAsAlgorithmInput() {
         algorithmInputSnapshot = null;
+        useWorkbenchRoadSource();
         invalidateExecutionForInputChange();
+        refreshRouteControls(true);
     }
 
     @Override
@@ -527,7 +804,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
 
     @Override
     protected boolean algorithmInputTracksCurrentStructure() {
-        return algorithmInputSnapshot == null;
+        return algorithmInputSnapshot == null && !usesRoadPreset();
     }
 
     @Override
@@ -536,7 +813,11 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             super.restoreAlgorithmState();
             return;
         }
-        renderViewState(GraphViewState.initial(selectedAlgorithmSnapshot()));
+        if (usesRoadPreset() && roadPresetSnapshot != null) {
+            renderViewState(GraphViewState.initial(roadPresetSnapshot));
+        } else {
+            renderViewState(GraphViewState.initial(selectedAlgorithmSnapshot()));
+        }
     }
 
     @Override
@@ -605,6 +886,10 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         bindLabel(nodeOperationsLabel, "label.graph.node_ops");
         bindLabel(edgeOperationsLabel, "label.graph.edge_ops");
         bindLabel(traversalLabel, "label.panel.execution");
+        bindLabel(routeSourceLabel, "label.graph.route.source");
+        bindLabel(routeDirectionLabel, "label.graph.route.direction");
+        bindLabel(routeFromLabel, "prompt.graph.from");
+        bindLabel(routeToLabel, "prompt.graph.to");
         bindPrompt(nodeField, "prompt.graph.node");
         bindPrompt(fromField, "prompt.graph.from");
         bindPrompt(toField, "prompt.graph.to");
@@ -683,7 +968,9 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     }
 
     private void notifyAlgorithmSelection() {
+        refreshRouteControls(false);
         algorithmSelectionListener.accept(selectedAlgorithmId());
+        roadInputListener.run();
     }
 
 

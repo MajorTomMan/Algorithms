@@ -302,7 +302,7 @@ public final class GraphVisualizer extends BaseVisualizer<GraphViewState> {
             view.setDirected(state.direction().isDirected());
             view.setLabelText(fullEdgeLabels || java.util.Objects.equals(selectedEdgeId, edge.id())
                     ? GraphVisualText.edgeLabel(edge) : null);
-            view.setHighlighted(isObservedEdge(state, edge));
+            view.setHighlighted(state.routeEdgeIds().contains(edge.id()) || isObservedEdge(state, edge));
         }
         syncSelectionState(state);
         lastPresentedState = state;
@@ -339,8 +339,20 @@ public final class GraphVisualizer extends BaseVisualizer<GraphViewState> {
             }
         }
         updateObservedNodes(old.observation(), current);
-        refreshObservedEdges(old.observation(), old.direction().isDirected(), false);
-        refreshObservedEdges(current.observation(), current.direction().isDirected(), true);
+        refreshObservedEdges(old.observation(), old.direction().isDirected(), false,
+                current.routeEdgeIds());
+        if (!old.routeEdgeIds().equals(current.routeEdgeIds())) {
+            for (Long edgeId : old.routeEdgeIds()) {
+                if (!current.routeEdgeIds().contains(edgeId)) {
+                    updateEdgeHighlight(edgeId, false);
+                }
+            }
+            for (Long edgeId : current.routeEdgeIds()) {
+                updateEdgeHighlight(edgeId, true);
+            }
+        }
+        refreshObservedEdges(current.observation(), current.direction().isDirected(), true,
+                current.routeEdgeIds());
         syncSelectionState(current);
         lastPresentedState = current;
     }
@@ -359,18 +371,29 @@ public final class GraphVisualizer extends BaseVisualizer<GraphViewState> {
     }
 
     private void refreshObservedEdges(GraphViewState.Observation observation,
-            boolean directed, boolean highlighted) {
+            boolean directed, boolean highlighted, Set<Long> routeEdgeIds) {
         if (observation.type() != GraphViewState.Type.EXAMINED
-                || observation.firstNodeId() == null || observation.secondNodeId() == null) return;
-        refreshObservedEdgePair(observation.firstNodeId(), observation.secondNodeId(), highlighted);
-        if (!directed && !observation.firstNodeId().equals(observation.secondNodeId()))
-            refreshObservedEdgePair(observation.secondNodeId(), observation.firstNodeId(), highlighted);
+                || observation.firstNodeId() == null || observation.secondNodeId() == null) {
+            return;
+        }
+        refreshObservedEdgePair(observation.firstNodeId(), observation.secondNodeId(),
+                highlighted, routeEdgeIds);
+        if (!directed && !observation.firstNodeId().equals(observation.secondNodeId())) {
+            refreshObservedEdgePair(observation.secondNodeId(), observation.firstNodeId(),
+                    highlighted, routeEdgeIds);
+        }
     }
 
-    private void refreshObservedEdgePair(long from, long to, boolean highlighted) {
+    private void refreshObservedEdgePair(long from, long to, boolean highlighted, Set<Long> routeEdgeIds) {
         for (Long edgeId : edgeIdsByEndpoints.getOrDefault(new Endpoints(from, to), List.of())) {
-            EdgeView view = edgeViews.get(edgeId);
-            if (view != null) view.setHighlighted(highlighted);
+            updateEdgeHighlight(edgeId, highlighted || routeEdgeIds.contains(edgeId));
+        }
+    }
+
+    private void updateEdgeHighlight(long edgeId, boolean highlighted) {
+        EdgeView view = edgeViews.get(edgeId);
+        if (view != null) {
+            view.setHighlighted(highlighted);
         }
     }
 

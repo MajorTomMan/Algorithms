@@ -12,6 +12,7 @@ import com.majortom.algorithms.visualization.runtime.Reduction;
 import com.majortom.algorithms.visualization.runtime.VisualValue;
 import com.majortom.algorithms.visualization.runtime.value.ValueAdapters;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -40,10 +41,10 @@ public final class GraphEventReducer implements EventReducer<GraphViewState> {
     if (event instanceof AlgorithmEvent.Visited visited
         && visited.ref() instanceof AlgorithmEvent.EntityRef ref
         && GraphObservationDomains.VERTEX.equals(ref.domain())) {
-      java.util.Set<Long> updated = new java.util.HashSet<>(previous.visitedNodeIds());
+      Set<Long> updated = new HashSet<>(previous.visitedNodeIds());
       updated.add(ref.id());
       return Reduction.changed(new GraphViewState(previous.direction(), previous.nodes(),
-          previous.edges(), updated, GraphViewState.Observation.visited(ref.id()), false),
+          previous.edges(), updated, GraphViewState.Observation.visited(ref.id()), false, previous.routeEdgeIds()),
           EventImportance.TRANSIENT, true);
     }
     if (event instanceof AlgorithmEvent.Examined examined
@@ -53,13 +54,26 @@ public final class GraphEventReducer implements EventReducer<GraphViewState> {
         && GraphObservationDomains.VERTEX.equals(to.domain())) {
       return Reduction.changed(new GraphViewState(previous.direction(), previous.nodes(),
           previous.edges(), previous.visitedNodeIds(),
-          GraphViewState.Observation.examined(from.id(), to.id()), false),
+          GraphViewState.Observation.examined(from.id(), to.id()), false, previous.routeEdgeIds()),
           EventImportance.TRANSIENT, true);
+    }
+    if (event instanceof AlgorithmEvent.PathFound path) {
+      Set<Long> route = new HashSet<>();
+      for (AlgorithmEvent.Reference item : path.refs()) {
+        if (!(item instanceof AlgorithmEvent.EntityRef ref)
+            || !GraphObservationDomains.EDGE.equals(ref.domain())) {
+          return Reduction.unchanged(previous, EventImportance.TRANSIENT);
+        }
+        route.add(ref.id());
+      }
+      return Reduction.changed(new GraphViewState(previous.direction(), previous.nodes(),
+          previous.edges(), previous.visitedNodeIds(), GraphViewState.Observation.none(),
+          false, route), EventImportance.STATE_CHANGE, true);
     }
     if (event instanceof RunCompletedEvent) {
       return Reduction.changed(new GraphViewState(previous.direction(), previous.nodes(),
           previous.edges(), previous.visitedNodeIds(),
-          GraphViewState.Observation.none(), true), EventImportance.TERMINAL, true);
+          GraphViewState.Observation.none(), true, previous.routeEdgeIds()), EventImportance.TERMINAL, true);
     }
     if (event instanceof GraphStructureEvent.Reset reset)
       return changed(GraphViewState.initial(reset.snapshot()));

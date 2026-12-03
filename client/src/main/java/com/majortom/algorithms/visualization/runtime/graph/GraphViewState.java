@@ -21,13 +21,19 @@ import java.util.Set;
  * GraphVisualizer 根据节点和边的独立 long ID 管理 JavaFX 图元。
  */
 public record GraphViewState(GraphDirection direction, List<Node> nodes, List<Edge> edges,
-    Set<Long> visitedNodeIds, Observation observation, boolean completed) {
+    Set<Long> visitedNodeIds, Observation observation, boolean completed, Set<Long> routeEdgeIds) {
+  public GraphViewState(GraphDirection direction, List<Node> nodes, List<Edge> edges,
+      Set<Long> visitedNodeIds, Observation observation, boolean completed) {
+    this(direction, nodes, edges, visitedNodeIds, observation, completed, Set.of());
+  }
+
   public GraphViewState {
     direction = Objects.requireNonNull(direction, "direction");
     nodes = List.copyOf(Objects.requireNonNull(nodes, "nodes"));
     edges = List.copyOf(Objects.requireNonNull(edges, "edges"));
     visitedNodeIds = Set.copyOf(Objects.requireNonNull(visitedNodeIds, "visitedNodeIds"));
     observation = Objects.requireNonNull(observation, "observation");
+    routeEdgeIds = Set.copyOf(Objects.requireNonNull(routeEdgeIds, "routeEdgeIds"));
   }
 
   public static GraphViewState initial(GraphSnapshot<?> graph) {

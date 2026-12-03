@@ -148,6 +148,19 @@
             <Region HBox.hgrow="ALWAYS" />
             <Label text="⌃" styleClass="section-chevron" />
         </HBox>
+        <VBox>
+            <VBox fx:id="routeOptions" visible="false" managed="false" spacing="5" fillWidth="true">
+                <Label fx:id="routeSourceLabel" styleClass="control-label" />
+                <ComboBox fx:id="routeSourceSelector" maxWidth="Infinity" />
+                <Label fx:id="routeDirectionLabel" styleClass="control-label" />
+                <ComboBox fx:id="routeDirectionSelector" maxWidth="Infinity" />
+                <Label fx:id="routeFromLabel" styleClass="control-label" />
+                <ComboBox fx:id="routeFromSelector" maxWidth="Infinity" />
+                <Label fx:id="routeToLabel" styleClass="control-label" />
+                <ComboBox fx:id="routeToSelector" maxWidth="Infinity" />
+                <Label fx:id="routeInputHint" wrapText="true" />
+            </VBox>
+        </VBox>
         <Button fx:id="runBtn" onAction="#handleAlgorithmStart" visible="false" managed="false"
             maxWidth="Infinity">
             <styleClass>
