@@ -10,12 +10,13 @@ import java.util.Objects;
  * statistics.
  */
 public record ClientExecutionRecord(String moduleId, String operationId, String inputFingerprint,
-    ExecutionResult result, ExecutionRecording recording,
+    AlgorithmInput input, ExecutionResult result, ExecutionRecording recording,
     ExecutionAnchorTimeline executionAnchors, long visualFrameCount) {
   public ClientExecutionRecord {
     moduleId = requireText(moduleId, "moduleId");
     operationId = requireText(operationId, "operationId");
     inputFingerprint = requireText(inputFingerprint, "inputFingerprint");
+    input = Objects.requireNonNull(input, "input");
     result = Objects.requireNonNull(result, "result");
     recording = Objects.requireNonNull(recording, "recording");
     executionAnchors = Objects.requireNonNull(executionAnchors, "executionAnchors");

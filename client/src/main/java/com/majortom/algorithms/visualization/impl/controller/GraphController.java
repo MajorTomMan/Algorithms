@@ -1,7 +1,7 @@
 package com.majortom.algorithms.visualization.impl.controller;
 
-import com.majortom.algorithms.algorithm.graph.impl.ShortestPath;
 import com.majortom.algorithms.algorithm.graph.model.City;
+import com.majortom.algorithms.algorithm.graph.impl.ShortestPath;
 import com.majortom.algorithms.core.statistics.MetricKeys;
 import com.majortom.algorithms.core.metadata.StructureIds;
 import com.majortom.algorithms.core.metadata.GraphDirection;
@@ -18,6 +18,9 @@ import com.majortom.algorithms.structure.graph.Graph;
 import com.majortom.algorithms.structure.graph.GraphStructure;
 import com.majortom.algorithms.utils.EffectUtils;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmResultPresentation;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.impl.visualizer.GraphVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.GraphPresenter;
 import com.majortom.algorithms.visualization.international.I18N;
@@ -28,9 +31,11 @@ import com.majortom.algorithms.visualization.runtime.graph.GraphViewState;
 import com.majortom.algorithms.visualization.structure.SnapshotAlgorithmInputSupport;
 import com.majortom.algorithms.visualization.structure.StructureSnapshotSupport;
 import com.majortom.algorithms.visualization.structure.RuntimeValueTypeSupport;
+import com.majortom.algorithms.visualization.structure.AlgorithmInputSource;
 import com.majortom.algorithms.visualization.runtime.value.ValueAdapter;
 import com.majortom.algorithms.visualization.runtime.value.ValueAdapters;
 import javafx.collections.FXCollections;
+import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.fxml.FXML;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
@@ -38,15 +43,10 @@ import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
-import javafx.util.StringConverter;
 
 import com.majortom.algorithms.visualization.impl.controller.GraphBatchParser.GraphBatch;
-import java.math.BigDecimal;
 import java.net.URL;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
 import java.util.ResourceBundle;
@@ -60,7 +60,7 @@ import java.util.function.Consumer;
  * 查询算法，而不是按城市中文显示名称查询。
  *
  * <p>运行时读取 selectedAlgorithmSnapshot，再用 Graph.fromSnapshot
- * 创建隔离 inputGraph；{@link #handleAlgorithmStart()} 把 AlgorithmDescriptor.invoke
+ * 创建隔离 inputGraph；{@link #prepareAlgorithmRun()} 把统一运行计划
  * 交给 BaseController 的执行会话。若算法带 @AlgorithmInitialize，
  * 空图也可启动，并通过 GraphStructureEvent.Reset 影响事件回放，
  * 不会直接替换用户编辑区里的原始图。
@@ -76,10 +76,6 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         implements AlgorithmSelectionSupport, StructureSnapshotSupport<GraphSnapshot<Object>>,
         SnapshotAlgorithmInputSupport<GraphSnapshot<Object>>, RuntimeValueTypeSupport {
 
-    private static final String WORKBENCH_INPUT = "workbench";
-    private static final List<String> ROAD_SOURCES = List.of(
-            WORKBENCH_INPUT, "province", "city", "district", "mixed", "demo");
-
     private Graph<Object> undirectedGraph;
     private Graph<Object> directedGraph;
     private GraphDirection activeDirection = GraphDirection.UNDIRECTED;
@@ -87,19 +83,10 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     private StructureSnapshot<GraphSnapshot<Object>> algorithmInputSnapshot;
     private Class<?> runtimeValueType = Integer.class;
     private ValueAdapter<Object> valueAdapter = ValueAdapters.requireObjectAdapter(Integer.class);
-    private boolean structureSelectionEnabled = true;
-    private Long algorithmSelectedNodeId;
-    private Long algorithmSelectedEdgeId;
-    private Long structureSelectedNodeId;
-    private Long structureSelectedEdgeId;
-    private Consumer<Selection> selectionListener = ignored -> { };
     private Consumer<String> algorithmSelectionListener = ignored -> { };
     private AlgorithmSelectorBinder algorithmBinder;
-    private Runnable roadInputListener = () -> {};
-    private ShortestPath.RoadDataset roadDataset;
-    private GraphSnapshot<City> roadPresetSnapshot;
-    private int roadPresetDirection;
-    private boolean updatingRouteControls;
+    private final GraphRouteControls routeControls;
+    private final GraphSelectionSupport selectionSupport;
 
     @FXML private Label structureLabel;
     @FXML private ComboBox<String> structureSelector;
@@ -134,8 +121,58 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         super(new GraphVisualizer(), new GraphPresenter(), "/fxml/GraphControls.fxml", renderContext);
         undirectedGraph = GraphDataFactory.randomGraph(runtimeValueType, 10, 16, GraphDirection.UNDIRECTED);
         directedGraph = GraphDataFactory.randomGraph(runtimeValueType, 10, 16, GraphDirection.DIRECTED);
-        graphVisualizer().setNodeSelectionListener(this::handleVisualNodeSelection);
-        graphVisualizer().setEdgeSelectionListener(this::handleVisualEdgeSelection);
+        routeControls = new GraphRouteControls(new GraphRouteControls.Host() {
+            @Override public ComboBox<String> routeSourceSelector() { return GraphController.this.routeSourceSelector; }
+            @Override public ComboBox<String> routeDirectionSelector() { return GraphController.this.routeDirectionSelector; }
+            @Override public ComboBox<City> routeFromSelector() { return GraphController.this.routeFromSelector; }
+            @Override public ComboBox<City> routeToSelector() { return GraphController.this.routeToSelector; }
+            @Override public VBox routeOptions() { return GraphController.this.routeOptions; }
+            @Override public Label routeInputHint() { return GraphController.this.routeInputHint; }
+            @Override public StructureSnapshot<GraphSnapshot<Object>> algorithmInputSnapshot() {
+                return GraphController.this.algorithmInputSnapshot;
+            }
+            @Override public GraphSnapshot<Object> selectedAlgorithmSnapshot() {
+                return GraphController.this.selectedAlgorithmSnapshot();
+            }
+            @Override public String selectedAlgorithmId() { return GraphController.this.selectedAlgorithmId(); }
+            @Override public ReadOnlyBooleanProperty runningProperty() { return GraphController.this.runningProperty(); }
+            @Override public void invalidateExecutionForInputChange() {
+                GraphController.this.invalidateExecutionForInputChange();
+            }
+            @Override public void showAlgorithmState() { GraphController.this.showAlgorithmState(); }
+            @Override public void setVisibleManaged(Node node, boolean visible) {
+                GraphController.this.setVisibleManaged(node, visible);
+            }
+            @Override public void localizeChoiceCells(ComboBox<String> selector,
+                    java.util.function.Function<String, String> displayName) {
+                GraphController.this.localizeChoiceCells(selector, displayName);
+            }
+        });
+        selectionSupport = new GraphSelectionSupport(new GraphSelectionSupport.Host() {
+            @Override public Graph<Object> currentGraph() { return GraphController.this.currentGraph(); }
+            @Override public GraphSnapshot<Object> selectedAlgorithmSnapshot() {
+                return GraphController.this.selectedAlgorithmSnapshot();
+            }
+            @Override public GraphViewState latestViewState() { return GraphController.this.latestViewState(); }
+            @Override public GraphVisualizer visualizer() { return GraphController.this.graphVisualizer(); }
+            @Override public TextField nodeField() { return GraphController.this.nodeField; }
+            @Override public TextField fromField() { return GraphController.this.fromField; }
+            @Override public TextField toField() { return GraphController.this.toField; }
+            @Override public TextField weightField() { return GraphController.this.weightField; }
+            @Override public String formatNode(Object value) { return GraphController.this.formatNode(value); }
+            @Override public Vertex<Object> uniqueVertexFromInput(Graph<Object> graph, String text) {
+                return GraphController.this.uniqueVertexFromInput(graph, text);
+            }
+            @Override public void requestPresentationRender() {
+                GraphController.this.requestPresentationRender();
+            }
+            @Override public void logI18n(String key, Object... arguments) {
+                GraphController.this.logI18n(key, arguments);
+            }
+            @Override public void appendLog(String message) { GraphController.this.appendLog(message); }
+        });
+        graphVisualizer().setNodeSelectionListener(selectionSupport::handleVisualNodeSelection);
+        graphVisualizer().setEdgeSelectionListener(selectionSupport::handleVisualEdgeSelection);
         refreshAlgorithmIds();
         renderGraph();
     }
@@ -143,7 +180,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     @Override
     public void initialize(URL location, ResourceBundle resources) {
         super.initialize(location, resources);
-        bindRouteSelectors();
+        routeControls.bind();
         bindSelectors();
         if (weightField != null && weightField.getText().isBlank()) {
             weightField.setText("1");
@@ -155,38 +192,31 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     }
 
     /**
-     * 从快照启动独立运行，避免算法或初始化器改变当前可编辑图。
-     *
-     * <p>带初始化钩子的算法可从空图开始；
-     * 运行产生的 Reset/访问事实交由 GraphEventReducer 解释，而不是在这里
-     * 修改 UI 节点。初始化/执行发生在同一个 ExecutionRuntime 会话。
+     * Builds a run plan from a frozen graph snapshot. The execution framework
+     * restores the mutable graph before the recorded execution starts, so this
+     * controller never shares the editable graph with an algorithm run.
      */
     @Override
-    @FXML
-    public void handleAlgorithmStart() {
+    protected AlgorithmRunRequest<GraphViewState> prepareAlgorithmRun() {
         if (!ValueAdapters.canReplay(runtimeValueType)
                 && !com.majortom.algorithms.core.metadata.ValueMetadata
                      .describe(runtimeValueType).immutable()) {
-            if (!ensureReplayableValue(runtimeValueType)) return;
+            if (!ensureReplayableValue(runtimeValueType)) return null;
         }
-        if (isRunning()) {
-            return;
-        }
+        if (isRunning()) return null;
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
-            return;
+            return null;
         }
         if (ShortestPath.ID.equals(algorithmId)) {
-            runShortestPath();
-            return;
+            return routeControls.prepareShortestPathRun();
         }
         AlgorithmDescriptor descriptor = AlgorithmCatalog.graphDescriptor(runtimeValueType, algorithmId);
         GraphSnapshot<Object> inputSnapshot = selectedAlgorithmSnapshot();
-        GraphStructure<Object> inputGraph = Graph.fromSnapshot(inputSnapshot);
         // Algorithms with @AlgorithmInitialize can populate an initially empty input graph.
         // The resulting GraphStructureEvent.Reset is replayed by GraphEventReducer.
-        if (inputGraph.isEmpty() && !descriptor.hasInitializer()) {
-            return;
+        if (inputSnapshot.vertices().isEmpty() && !descriptor.hasInitializer()) {
+            return null;
         }
         // A minimum spanning tree is built in a separate graph. Present the original
         // vertices without the source edges, so each emitted EdgeAdded builds the
@@ -197,252 +227,26 @@ public final class GraphController extends BaseModuleController<GraphViewState>
                     GraphDirection.UNDIRECTED, inputSnapshot.vertices(), List.of());
         }
         GraphSnapshot<Object> initialPresentation = presentationSnapshot;
-        startAlgorithm(
-                algorithmId,
-                inputSnapshot,
-                () -> descriptor.invoke(inputGraph),
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), inputSnapshot, null),
+                () -> Graph.fromSnapshot(inputSnapshot),
                 () -> new GraphEventReducer(initialPresentation));
     }
 
-    private void runShortestPath() {
-        refreshRouteControls(false);
-        City from = routeFromSelector.getValue();
-        City to = routeToSelector.getValue();
-        GraphSnapshot<City> snapshot = routeInputSnapshot();
-        if (snapshot == null || from == null || to == null) {
-            return;
-        }
-        Graph<City> inputGraph = Graph.fromSnapshot(snapshot);
-        Map<String, String> names = new HashMap<>();
-        for (GraphSnapshot.Vertex<City> vertex : snapshot.vertices()) {
-            names.put(vertex.value().id(), vertex.value().name());
-        }
-        startAlgorithm(ShortestPath.ID, snapshot, () -> {
-            var result = new ShortestPath().find(inputGraph, from.id(), to.id());
-            if (result.isEmpty()) {
-                return I18N.text("message.graph.route.unreachable", from.name(), to.name());
-            }
-            ShortestPath.Route route = result.orElseThrow();
-            List<String> stops = new ArrayList<>();
-            for (String id : route.cityIds()) {
-                stops.add(names.get(id));
-            }
-            String summary = I18N.text("message.graph.route.result", String.join(" → ", stops),
-                    formatRouteDistance(route.distance()), route.legs().size());
-            if (route.legs().isEmpty()) {
-                return summary;
-            }
-            List<String> legs = new ArrayList<>();
-            for (ShortestPath.Leg leg : route.legs()) {
-                String id = leg.roadId();
-                if (id == null) {
-                    id = "#" + leg.edgeId();
-                }
-                legs.add(id + " (" + formatRouteDistance(leg.distance()) + ")");
-            }
-            return summary + "\n" + I18N.text("message.graph.route.legs", String.join(" → ", legs));
-        }, () -> new GraphEventReducer(snapshot));
-    }
-
-    private static String formatRouteDistance(double distance) {
-        return BigDecimal.valueOf(distance).stripTrailingZeros().toPlainString();
+    @Override
+    protected AlgorithmResultPresentation presentAlgorithmOutput(
+            String algorithmId, AlgorithmInput input, Object output) {
+        AlgorithmResultPresentation route = routeControls.presentAlgorithmOutput(input, output);
+        return route == null ? super.presentAlgorithmOutput(algorithmId, input, output) : route;
     }
 
     public boolean usesRoadPreset() {
-        return ShortestPath.ID.equals(selectedAlgorithmId()) && routeSourceSelector != null
-                && routeSourceSelector.getValue() != null
-                && !WORKBENCH_INPUT.equals(routeSourceSelector.getValue());
+        return routeControls.usesRoadPreset();
     }
 
-    public void setRoadInputListener(Runnable listener) {
-        roadInputListener = Objects.requireNonNull(listener, "listener");
-    }
-
-    private void bindRouteSelectors() {
-        routeSourceSelector.getItems().setAll(ROAD_SOURCES);
-        localizeChoiceCells(routeSourceSelector, id -> I18N.text("label.graph.route.source." + id));
-        routeDirectionSelector.getItems().setAll(
-                "label.graph.structure.directed", "label.graph.structure.undirected");
-        localizeChoiceCells(routeDirectionSelector, I18N::text);
-        String initial = System.getenv("ALGORITHMS_ROAD_DATASET");
-        if (initial == null || !ROAD_SOURCES.contains(initial)) {
-            initial = WORKBENCH_INPUT;
-        }
-        routeSourceSelector.setValue(initial);
-        routeDirectionSelector.getSelectionModel().select(0);
-        bindRouteCitySelector(routeFromSelector);
-        bindRouteCitySelector(routeToSelector);
-        routeOptions.disableProperty().bind(runningProperty());
-        routeSourceSelector.valueProperty().addListener((value, before, after) -> {
-            roadDataset = null;
-            roadPresetSnapshot = null;
-            if (!updatingRouteControls) {
-                routeSettingsChanged(true);
-            }
-        });
-        routeDirectionSelector.valueProperty().addListener((value, before, after) -> {
-            if (!updatingRouteControls && usesRoadPreset()) {
-                roadPresetDirection = routeDirectionSelector.getSelectionModel().getSelectedIndex();
-                roadPresetSnapshot = null;
-                routeSettingsChanged(false);
-            }
-        });
-        routeFromSelector.valueProperty().addListener((value, before, after) -> {
-            if (!updatingRouteControls) {
-                routeSettingsChanged(false);
-            }
-        });
-        routeToSelector.valueProperty().addListener((value, before, after) -> {
-            if (!updatingRouteControls) {
-                routeSettingsChanged(false);
-            }
-        });
-        if (!WORKBENCH_INPUT.equals(initial)) {
-            routeFromSelector.getProperties().put("defaultId", Objects.toString(System.getenv("ALGORITHMS_ROAD_FROM"), ""));
-            routeToSelector.getProperties().put("defaultId", Objects.toString(System.getenv("ALGORITHMS_ROAD_TO"), ""));
-        }
-    }
-
-    private void bindRouteCitySelector(ComboBox<City> selector) {
-        selector.setConverter(new StringConverter<>() {
-            @Override public String toString(City city) {
-                if (city == null) {
-                    return "";
-                }
-                return city.name() + " · " + city.id();
-            }
-
-            @Override public City fromString(String text) {
-                return null;
-            }
-        });
-    }
-
-    private void routeSettingsChanged(boolean resetEndpoints) {
-        invalidateExecutionForInputChange();
-        refreshRouteControls(resetEndpoints);
-        showAlgorithmState();
-        roadInputListener.run();
-    }
-
-    private void useWorkbenchRoadSource() {
-        if (routeSourceSelector != null && !WORKBENCH_INPUT.equals(routeSourceSelector.getValue())) {
-            updatingRouteControls = true;
-            try {
-                routeSourceSelector.setValue(WORKBENCH_INPUT);
-            } finally {
-                updatingRouteControls = false;
-            }
-        }
-    }
-
-    private GraphSnapshot<City> routeInputSnapshot() {
-        if (usesRoadPreset()) {
-            return roadPresetSnapshot;
-        }
-        GraphSnapshot<Object> input = selectedAlgorithmSnapshot();
-        List<GraphSnapshot.Vertex<City>> vertices = new ArrayList<>();
-        for (GraphSnapshot.Vertex<Object> vertex : input.vertices()) {
-            vertices.add(new GraphSnapshot.Vertex<>(vertex.id(), City.class.cast(vertex.value())));
-        }
-        return new GraphSnapshot<>(input.direction(), vertices, input.edges());
-    }
-
-    private void refreshRouteControls(boolean resetEndpoints) {
-        if (routeOptions == null) {
-            return;
-        }
-        boolean shortestPath = ShortestPath.ID.equals(selectedAlgorithmId());
-        setVisibleManaged(routeOptions, shortestPath);
-        if (!shortestPath) {
-            return;
-        }
-        boolean preset = usesRoadPreset();
-        updatingRouteControls = true;
-        try {
-            routeDirectionSelector.setDisable(!preset);
-            GraphSnapshot<City> input;
-            try {
-                if (preset) {
-                    routeDirectionSelector.getSelectionModel().select(roadPresetDirection);
-                    if (roadDataset == null) {
-                        roadDataset = ShortestPath.loadDataset(routeSourceSelector.getValue());
-                    }
-                    if (roadPresetSnapshot == null) {
-                        GraphDirection direction = GraphDirection.DIRECTED;
-                        if (routeDirectionSelector.getSelectionModel().getSelectedIndex() == 1) {
-                            direction = GraphDirection.UNDIRECTED;
-                        }
-                        roadPresetSnapshot = roadDataset.createGraph(direction).snapshot();
-                    }
-                } else {
-                    int index = 1;
-                    if (selectedAlgorithmSnapshot().direction().isDirected()) {
-                        index = 0;
-                    }
-                    routeDirectionSelector.getSelectionModel().select(index);
-                }
-                input = routeInputSnapshot();
-            } catch (RuntimeException error) {
-                routeInputHint.setText(I18N.text("message.graph.route.load_failed", error.getMessage()));
-                routeFromSelector.getItems().clear();
-                routeFromSelector.setValue(null);
-                routeToSelector.getItems().clear();
-                routeToSelector.setValue(null);
-                return;
-            }
-            List<City> cities = new ArrayList<>();
-            for (GraphSnapshot.Vertex<City> vertex : input.vertices()) {
-                cities.add(vertex.value());
-            }
-            String from = null;
-            String to = null;
-            if (preset) {
-                from = roadDataset.fromId();
-                to = roadDataset.toId();
-            }
-            updateRouteCitySelector(routeFromSelector, cities, from, 0, resetEndpoints);
-            updateRouteCitySelector(routeToSelector, cities, to, Math.min(1, cities.size() - 1), resetEndpoints);
-            String hint = "message.graph.route.current";
-            if (cities.isEmpty()) {
-                hint = "message.graph.route.empty";
-            } else if (preset) {
-                hint = "message.graph.route.preset";
-            } else if (algorithmInputSnapshot != null) {
-                hint = "message.graph.route.snapshot";
-            }
-            routeInputHint.setText(I18N.text(hint));
-        } finally {
-            updatingRouteControls = false;
-        }
-    }
-
-    private void updateRouteCitySelector(ComboBox<City> selector, List<City> cities,
-            String defaultId, int fallbackIndex, boolean reset) {
-        City before = selector.getValue();
-        if (!cities.equals(selector.getItems())) {
-            selector.getItems().setAll(cities);
-        }
-        if (!reset && before != null && cities.contains(before)) {
-            selector.setValue(before);
-            return;
-        }
-        String launchId = (String) selector.getProperties().remove("defaultId");
-        if (launchId != null && !launchId.isBlank() && usesRoadPreset()) {
-            defaultId = launchId;
-        }
-        for (City city : cities) {
-            if (city.id().equals(defaultId)) {
-                selector.setValue(city);
-                return;
-            }
-        }
-        if (cities.isEmpty()) {
-            selector.getSelectionModel().clearSelection();
-            selector.setValue(null);
-        } else {
-            selector.getSelectionModel().select(fallbackIndex);
-        }
+    @Override
+    public void setAlgorithmInputSourceListener(Runnable listener) {
+        routeControls.setAlgorithmInputSourceListener(listener);
     }
 
     @Override
@@ -490,15 +294,15 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     @FXML
     private void handleDeleteEdge() {
         Graph<Object> graph = currentGraph();
-        Edge<Object> target = resolveEditEdge(graph);
+        Edge<Object> target = selectionSupport.resolveEditEdge(graph);
         if (target == null) return;
 
-        List<Long> previousOrder = graphEdgeIds(graph);
+        List<Long> previousOrder = selectionSupport.graphEdgeIds(graph);
         int removedIndex = previousOrder.indexOf(target.id());
         if (!executeStructureOperation("remove-edge", () -> graph.removeEdge(target.id()))) return;
 
         renderGraph();
-        selectGraphEdgeAfterRemoval(previousOrder, removedIndex);
+        selectionSupport.selectGraphEdgeAfterRemoval(previousOrder, removedIndex);
         logI18n("message.graph.edge_deleted", target.from().value(), target.to().value());
     }
 
@@ -507,7 +311,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         Double weight = parseWeight(weightField.getText());
         if (weight == null) return;
         Graph<Object> graph = currentGraph();
-        Edge<Object> target = resolveEditEdge(graph);
+        Edge<Object> target = selectionSupport.resolveEditEdge(graph);
         if (target == null) return;
         if (executeStructureOperation("set-weight", () -> graph.setWeight(target.id(), weight)))
             renderGraph();
@@ -533,25 +337,26 @@ public final class GraphController extends BaseModuleController<GraphViewState>
 
     private void deleteNode(String text) {
         Graph<Object> graph = currentGraph();
-        Vertex<Object> target = structureSelectedNodeId == null
+        Long selectedNodeId = selectionSupport.structureSelectedNodeId();
+        Vertex<Object> target = selectedNodeId == null
                 ? uniqueVertexFromInput(graph, text)
-                : graph.vertex(structureSelectedNodeId);
+                : graph.vertex(selectedNodeId);
         if (target == null) return;
 
-        List<Long> previousOrder = graphVertexIds(graph);
+        List<Long> previousOrder = selectionSupport.graphVertexIds(graph);
         int removedIndex = previousOrder.indexOf(target.id());
         if (!executeStructureOperation("remove-vertex", () -> graph.removeVertex(target.id())))
             return;
 
         renderGraph();
-        selectGraphNodeAfterRemoval(previousOrder, removedIndex);
+        selectionSupport.selectGraphNodeAfterRemoval(previousOrder, removedIndex);
         logI18n("message.graph.node_deleted", target.value());
     }
 
     private void linkNodes(String fromText, String toText) {
         Graph<Object> graph = currentGraph();
-        Edge<Object> chosen = structureSelectedEdgeId == null
-                ? null : graph.edge(structureSelectedEdgeId);
+        Long selectedEdgeId = selectionSupport.structureSelectedEdgeId();
+        Edge<Object> chosen = selectedEdgeId == null ? null : graph.edge(selectedEdgeId);
         Vertex<Object> from = chosen == null
                 ? uniqueVertexFromInput(graph, fromText) : chosen.from();
         Vertex<Object> to = chosen == null
@@ -573,28 +378,6 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             logI18n("message.graph.link.directed", from.value(), to.value(), 1);
         else
             logI18n("message.graph.link.undirected", from.value(), to.value(), 1);
-    }
-
-    /** An edge selected in the canvas remains authoritative even for equal-valued vertices. */
-    private Edge<Object> resolveEditEdge(Graph<Object> graph) {
-        if (structureSelectedEdgeId != null) {
-            Edge<Object> selected = graph.edge(structureSelectedEdgeId);
-            if (selected != null) return selected;
-            structureSelectedEdgeId = null;
-        }
-        Vertex<Object> from = uniqueVertexFromInput(graph, fromField.getText());
-        Vertex<Object> to = uniqueVertexFromInput(graph, toField.getText());
-        if (from == null || to == null) return null;
-        List<Edge<Object>> matching = graph.edges(from, to);
-        if (matching.isEmpty()) {
-            logI18n("message.graph.edge_not_found", from.value(), to.value());
-            return null;
-        }
-        if (matching.size() != 1) {
-            appendLog("存在多条平行边，请先在图上选中要操作的边。");
-            return null;
-        }
-        return matching.getFirst();
     }
 
     /** Never resolve a duplicated business value to an arbitrary graph vertex. */
@@ -624,77 +407,6 @@ public final class GraphController extends BaseModuleController<GraphViewState>
         }
         if (result == null) logI18n("message.graph.not_found", value);
         return result;
-    }
-
-    private static List<Long> graphVertexIds(Graph<?> graph) {
-        List<Long> ids = new ArrayList<>();
-        for (Vertex<?> vertex : graph.vertices()) ids.add(vertex.id());
-        return ids;
-    }
-
-    private static List<Long> graphEdgeIds(Graph<?> graph) {
-        List<Long> ids = new ArrayList<>();
-        for (Edge<?> edge : graph.edges()) ids.add(edge.id());
-        return ids;
-    }
-
-    private void selectGraphNodeAfterRemoval(List<Long> previousOrder, int removedIndex) {
-        List<Long> currentOrder = graphVertexIds(currentGraph());
-        if (currentOrder.isEmpty()) {
-            clearVisualSelection();
-            nodeField.clear();
-            fromField.clear();
-            toField.clear();
-            if (weightField != null) {
-                weightField.clear();
-            }
-            return;
-        }
-        Long candidate = survivingGraphSelection(previousOrder, removedIndex, currentOrder);
-        if (candidate == null) {
-            clearVisualSelection();
-            return;
-        }
-        graphVisualizer().selectNode(candidate);
-    }
-
-    private void selectGraphEdgeAfterRemoval(List<Long> previousOrder, int removedIndex) {
-        List<Long> currentOrder = graphEdgeIds(currentGraph());
-        if (currentOrder.isEmpty()) {
-            clearVisualSelection();
-            fromField.clear();
-            toField.clear();
-            if (weightField != null) {
-                weightField.clear();
-            }
-            return;
-        }
-        Long candidate = survivingGraphSelection(previousOrder, removedIndex, currentOrder);
-        if (candidate == null) {
-            clearVisualSelection();
-            return;
-        }
-        graphVisualizer().selectEdge(candidate);
-    }
-
-    private Long survivingGraphSelection(List<Long> previousOrder, int removedIndex, List<Long> currentOrder) {
-        int startIndex = removedIndex;
-        if (startIndex < 0) {
-            startIndex = 0;
-        }
-        for (int index = startIndex; index < previousOrder.size(); index++) {
-            Long candidate = previousOrder.get(index);
-            if (currentOrder.contains(candidate)) {
-                return candidate;
-            }
-        }
-        for (int index = startIndex - 1; index >= 0; index--) {
-            Long candidate = previousOrder.get(index);
-            if (currentOrder.contains(candidate)) {
-                return candidate;
-            }
-        }
-        return currentOrder.get(0);
     }
 
     private String formatNode(Object value) {
@@ -745,7 +457,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
 
     private void renderGraph() {
         renderStructureState(GraphViewState.initial(currentSnapshot()));
-        refreshRouteControls(false);
+        routeControls.refresh(false);
     }
 
     @Override
@@ -781,17 +493,17 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             activateDirection(GraphDirection.UNDIRECTED);
         }
         algorithmInputSnapshot = snapshot;
-        useWorkbenchRoadSource();
+        routeControls.useWorkbenchRoadSource();
         invalidateExecutionForInputChange();
-        refreshRouteControls(true);
+        routeControls.refresh(true);
     }
 
     @Override
     public void useCurrentStructureAsAlgorithmInput() {
         algorithmInputSnapshot = null;
-        useWorkbenchRoadSource();
+        routeControls.useWorkbenchRoadSource();
         invalidateExecutionForInputChange();
-        refreshRouteControls(true);
+        routeControls.refresh(true);
     }
 
     @Override
@@ -800,6 +512,11 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             return null;
         }
         return algorithmInputSnapshot.id();
+    }
+
+    @Override
+    public AlgorithmInputSource algorithmInputSource() {
+        return routeControls.algorithmInputSource();
     }
 
     @Override
@@ -813,8 +530,8 @@ public final class GraphController extends BaseModuleController<GraphViewState>
             super.restoreAlgorithmState();
             return;
         }
-        if (usesRoadPreset() && roadPresetSnapshot != null) {
-            renderViewState(GraphViewState.initial(roadPresetSnapshot));
+        if (usesRoadPreset() && routeControls.routePresetSnapshot() != null) {
+            renderViewState(GraphViewState.initial(routeControls.routePresetSnapshot()));
         } else {
             renderViewState(GraphViewState.initial(selectedAlgorithmSnapshot()));
         }
@@ -823,7 +540,7 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     @Override
     public void previewStructureSnapshot(StructureSnapshot<GraphSnapshot<Object>> snapshot) {
         requireGraphSnapshot(snapshot);
-        clearVisualSelection();
+        selectionSupport.clearVisualSelection();
         renderPreviewState(GraphViewState.initial(snapshot.state()));
     }
 
@@ -915,18 +632,10 @@ public final class GraphController extends BaseModuleController<GraphViewState>
 
     private void bindSelectors() {
         nodeField.textProperty().addListener((ignored, previous, current) -> {
-            if (structureSelectedNodeId == null) return;
-            Vertex<Object> selected = currentGraph().vertex(structureSelectedNodeId);
-            if (selected == null || !java.util.Objects.equals(formatNode(selected.value()), current))
-                structureSelectedNodeId = null;
+            selectionSupport.handleNodeInputChanged(current);
         });
         javafx.beans.value.ChangeListener<String> edgeInputChanged = (ignored, previous, current) -> {
-            if (structureSelectedEdgeId == null) return;
-            Edge<Object> selected = currentGraph().edge(structureSelectedEdgeId);
-            if (selected == null
-                    || !java.util.Objects.equals(formatNode(selected.from().value()), fromField.getText())
-                    || !java.util.Objects.equals(formatNode(selected.to().value()), toField.getText()))
-                structureSelectedEdgeId = null;
+            selectionSupport.handleEdgeInputChanged(fromField.getText(), toField.getText());
         };
         fromField.textProperty().addListener(edgeInputChanged);
         toField.textProperty().addListener(edgeInputChanged);
@@ -968,9 +677,9 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     }
 
     private void notifyAlgorithmSelection() {
-        refreshRouteControls(false);
+        routeControls.refresh(false);
         algorithmSelectionListener.accept(selectedAlgorithmId());
-        roadInputListener.run();
+        routeControls.notifyInputSourceChanged();
     }
 
 
@@ -1078,208 +787,20 @@ public final class GraphController extends BaseModuleController<GraphViewState>
     }
 
     public void setSelectionListener(Consumer<Selection> listener) {
-        if (listener == null) {
-            selectionListener = ignored -> { };
-        } else {
-            selectionListener = listener;
-        }
+        selectionSupport.setSelectionListener(listener);
     }
 
     public void setStructureSelectionEnabled(boolean enabled) {
-        if (structureSelectionEnabled != enabled) {
-            clearVisualSelection();
-        }
-        structureSelectionEnabled = enabled;
-    }
-
-    private void handleVisualNodeSelection(long nodeId) {
-        requestPresentationRender();
-        if (!structureSelectionEnabled) {
-            handleAlgorithmNodeSelection(nodeId);
-            return;
-        }
-        Graph<Object> graph = currentGraph();
-        Vertex<Object> selected = graph.vertex(nodeId);
-        if (selected == null) {
-            clearVisualSelection();
-            return;
-        }
-        Object value = selected.value();
-        // In directed graphs a self-loop contributes once to each index.
-        // In undirected graphs every incident edge is indexed once; loops count twice.
-        List<Edge<Object>> outgoing = graph.outgoingEdges(selected);
-        int degree = outgoing.size();
-        if (graph.isDirected()) {
-            degree += graph.incomingEdges(selected).size();
-        } else {
-            for (Edge<Object> edge : outgoing) {
-                if (edge.from() == selected && edge.to() == selected) degree++;
-            }
-        }
-        String text = formatNode(value);
-        if (nodeField != null) nodeField.setText(text);
-        structureSelectedNodeId = nodeId;
-        structureSelectedEdgeId = null;
-        selectionListener.accept(new NodeSelection(nodeId, VisualValue.of(value), degree));
-    }
-
-    private void handleAlgorithmNodeSelection(long nodeId) {
-        GraphViewState state = latestViewState();
-        if (state == null) {
-            return;
-        }
-        algorithmSelectedNodeId = nodeId;
-        algorithmSelectedEdgeId = null;
-        if (!publishAlgorithmNodeSelection(state, nodeId)) {
-            clearVisualSelection();
-        }
-    }
-
-    private boolean publishAlgorithmNodeSelection(GraphViewState state, long nodeId) {
-        GraphViewState.Node selected = null;
-        for (GraphViewState.Node node : state.nodes()) {
-            if (node.id() == nodeId) {
-                selected = node;
-                break;
-            }
-        }
-        if (selected == null) {
-            return false;
-        }
-        int degree = 0;
-        for (GraphViewState.Edge edge : state.edges()) {
-            if (edge.fromId() == nodeId && edge.toId() == nodeId) {
-                degree += 2;
-            } else if (edge.fromId() == nodeId || edge.toId() == nodeId) {
-                degree++;
-            }
-        }
-        selectionListener.accept(new NodeSelection(nodeId, selected.value(), degree));
-        return true;
-    }
-
-    private void handleVisualEdgeSelection(long edgeId) {
-        requestPresentationRender();
-        if (!structureSelectionEnabled) {
-            handleAlgorithmEdgeSelection(edgeId);
-            return;
-        }
-        Graph<Object> graph = currentGraph();
-        Edge<Object> edge = graph.edge(edgeId);
-        if (edge == null) {
-            clearVisualSelection();
-            return;
-        }
-        Object from = edge.from().value();
-        Object to = edge.to().value();
-        if (from == null || to == null) {
-            clearVisualSelection();
-            return;
-        }
-        if (fromField != null) {
-            fromField.setText(formatNode(from));
-        }
-        if (toField != null) {
-            toField.setText(formatNode(to));
-        }
-        if (weightField != null) {
-            weightField.setText(formatWeight(edge.weight()));
-        }
-        structureSelectedEdgeId = edgeId;
-        structureSelectedNodeId = null;
-        VisualValue payload = edge.value() == null
-                ? null : VisualValue.of(edge.value());
-        selectionListener.accept(new EdgeSelection(
-                edgeId, edge.from().id(), edge.to().id(),
-                VisualValue.of(from), VisualValue.of(to), edge.weight(),
-                graph.isDirected(), payload));
-    }
-
-    private void handleAlgorithmEdgeSelection(long edgeId) {
-        GraphViewState state = latestViewState();
-        if (state == null) {
-            return;
-        }
-        algorithmSelectedEdgeId = edgeId;
-        algorithmSelectedNodeId = null;
-        if (!publishAlgorithmEdgeSelection(state, edgeId)) {
-            clearVisualSelection();
-        }
-    }
-
-    private boolean publishAlgorithmEdgeSelection(GraphViewState state, long edgeId) {
-        GraphViewState.Edge selected = null;
-        for (GraphViewState.Edge edge : state.edges()) {
-            if (edge.id() == edgeId) {
-                selected = edge;
-                break;
-            }
-        }
-        if (selected == null) {
-            return false;
-        }
-        GraphViewState.Node from = state.nodesById().get(selected.fromId());
-        GraphViewState.Node to = state.nodesById().get(selected.toId());
-        if (from == null || to == null) {
-            return false;
-        }
-        // The replayed edge may not belong to the input graph (e.g. an algorithm
-        // produced a new edge ID), so prefer input payload details when available.
-        VisualValue payload = null;
-        for (GraphSnapshot.Edge edge : selectedAlgorithmSnapshot().edges()) {
-            if (edge.id() == edgeId && edge.value() != null) {
-                payload = VisualValue.of(edge.value());
-                break;
-            }
-        }
-        if (payload == null && selected.label() != null)
-            payload = VisualValue.compact(selected.label());
-        selectionListener.accept(new EdgeSelection(
-                edgeId, selected.fromId(), selected.toId(),
-                from.value(), to.value(), selected.weight(),
-                state.direction().isDirected(), payload));
-        return true;
+        selectionSupport.setStructureSelectionEnabled(enabled);
     }
 
     @Override
     protected void onPresentationStateChanged(GraphViewState state) {
-        if (structureSelectionEnabled) {
-            return;
-        }
-        if (algorithmSelectedNodeId != null) {
-            long nodeId = algorithmSelectedNodeId;
-            if (!graphVisualizer().showNodeSelection(nodeId) || !publishAlgorithmNodeSelection(state, nodeId)) {
-                clearVisualSelection();
-            } else {
-                requestPresentationRender();
-            }
-            return;
-        }
-        if (algorithmSelectedEdgeId != null) {
-            long edgeId = algorithmSelectedEdgeId;
-            if (!graphVisualizer().showEdgeSelection(edgeId) || !publishAlgorithmEdgeSelection(state, edgeId)) {
-                clearVisualSelection();
-            } else {
-                requestPresentationRender();
-            }
-        }
-    }
-
-    private String formatWeight(double weight) {
-        if (weight == Math.rint(weight)) {
-            return Long.toString((long) weight);
-        }
-        return Double.toString(weight);
+        selectionSupport.onPresentationStateChanged(state);
     }
 
     private void clearVisualSelection() {
-        algorithmSelectedNodeId = null;
-        algorithmSelectedEdgeId = null;
-        structureSelectedNodeId = null;
-        structureSelectedEdgeId = null;
-        graphVisualizer().clearSelection();
-        requestPresentationRender();
-        selectionListener.accept(null);
+        selectionSupport.clearVisualSelection();
     }
 
     private GraphVisualizer graphVisualizer() {

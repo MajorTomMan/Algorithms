@@ -85,9 +85,9 @@ public final class RegistrationValidator {
       throw new RegistrationException(
           "Algorithm entry method does not belong to implementation: " + method);
     }
-    if (method.isVarArgs() || method.getParameterCount() != 1) {
-      throw new RegistrationException("Algorithm entry method must declare exactly one parameter "
-                                      + "and it must be a Structure contract: "
+    if (method.isVarArgs() || (method.getParameterCount() != 1 && method.getParameterCount() != 2)) {
+      throw new RegistrationException("Algorithm entry method must declare one Structure parameter "
+                                      + "and may declare one record options parameter: "
           + method);
     }
     Class<?> actualStructure = method.getParameterTypes()[0];
@@ -99,6 +99,10 @@ public final class RegistrationValidator {
       throw new RegistrationException("Algorithm " + descriptor.id() + " declares structure "
           + descriptor.structureContract().getName() + " but @AlgorithmEntry parameter "
           + actualStructure.getName() + " cannot accept that contract");
+    }
+    if (method.getParameterCount() == 2 && !method.getParameterTypes()[1].isRecord()) {
+      throw new RegistrationException("Algorithm entry options parameter must be a Java record: "
+          + method);
     }
   }
 

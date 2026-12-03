@@ -4,6 +4,8 @@ import com.majortom.algorithms.core.event.structure.HashStructureEvent;
 import com.majortom.algorithms.core.metadata.StructureIds;
 import com.majortom.algorithms.core.registry.AlgorithmTypeSignature;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.module.AlgorithmSelectionSupport;
 import com.majortom.algorithms.visualization.structure.SnapshotAlgorithmInputSupport;
 import com.majortom.algorithms.core.runtime.EventEnvelope;
@@ -279,11 +281,11 @@ public final class HashTableController extends BaseModuleController<HashTableVie
   }
 
   @Override
-  public void handleAlgorithmStart() {
+  protected AlgorithmRunRequest<HashTableViewState> prepareAlgorithmRun() {
     if (!ensureReplayableValue(runtimeKeyType)
         || !ensureReplayableValue(runtimeHashValueType)
         || isRunning()) {
-      return;
+      return null;
     }
 
     StructureSnapshot<HashTableStateSnapshot<Object, Object>> inputSnapshot =
@@ -292,16 +294,15 @@ public final class HashTableController extends BaseModuleController<HashTableVie
     String algorithmId = selectedAlgorithmId();
     if (algorithmId == null) {
       algorithmLogI18n("message.hash.no_algorithm");
-      return;
+      return null;
     }
 
     HashTableSnapshot<Object, Object> tableSnapshot = inputSnapshot.state().table();
     HashTableStructure<Object, Object> runtimeTable = newRuntimeTable(tableSnapshot);
     var descriptor = algorithm(algorithmId, currentAlgorithmTypeSignature());
-    startAlgorithm(
-        algorithmId,
-        inputSnapshot.state(),
-        () -> descriptor.invoke(runtimeTable),
+    return new AlgorithmRunRequest<>(descriptor,
+        new AlgorithmInput(algorithmInputSource(), inputSnapshot.state(), null),
+        () -> runtimeTable,
         () -> new HashTableEventReducer(tableSnapshot));
   }
 

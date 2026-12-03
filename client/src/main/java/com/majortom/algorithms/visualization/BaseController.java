@@ -16,16 +16,10 @@ import com.majortom.algorithms.telemetry.memory.api.MemoryFacts;
 import com.majortom.algorithms.telemetry.memory.analysis.MemoryAllocationAnalysis;
 import com.majortom.algorithms.telemetry.memory.analysis.StructureFootprint;
 import com.majortom.algorithms.core.runtime.EventEnvelope;
-import com.majortom.algorithms.core.runtime.EventSink;
-import com.majortom.algorithms.core.runtime.ExecutionAnchorRecorder;
 import com.majortom.algorithms.core.runtime.ExecutionAnchorTimeline;
 import com.majortom.algorithms.core.runtime.ExecutionResult;
 import com.majortom.algorithms.core.event.ExecutionEvent;
-import com.majortom.algorithms.core.logging.LogEvent;
-import com.majortom.algorithms.core.runtime.ExecutionEvents;
-import com.majortom.algorithms.core.runtime.ExecutionRuntime;
 import com.majortom.algorithms.core.runtime.ExecutionStatus;
-import com.majortom.algorithms.core.runtime.ResourceUsage;
 import com.majortom.algorithms.algorithm.discovery.ComponentDiscovery;
 import com.majortom.algorithms.core.metadata.StructureModule;
 import com.majortom.algorithms.core.registry.AlgorithmDescriptor;
@@ -35,17 +29,15 @@ import com.majortom.algorithms.visualization.runtime.EventReducer;
 import com.majortom.algorithms.visualization.logging.LogView;
 import com.majortom.algorithms.visualization.metrics.IndexedExecutionEvents;
 import com.majortom.algorithms.visualization.metrics.RuntimeMetricTracker;
-import com.majortom.algorithms.visualization.metrics.StructureMetricsContext;
 import com.majortom.algorithms.visualization.metrics.RuntimeOverviewModel;
 import com.majortom.algorithms.visualization.metrics.RuntimeOverviewService;
 import com.majortom.algorithms.visualization.metrics.RuntimeOverviewText;
 import com.majortom.algorithms.core.runtime.ExecutionOperation;
 import com.majortom.algorithms.core.runtime.ExecutionStatistics;
 import com.majortom.algorithms.core.runtime.ExecutionSummary;
-import com.majortom.algorithms.core.runtime.ExecutionTiming;
-import com.majortom.algorithms.core.runtime.RunControl;
-import com.majortom.algorithms.core.timeline.Timeline;
-import com.majortom.algorithms.visualization.international.I18N;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmResultPresentation;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.execution.ClientExecutionRecord;
 import com.majortom.algorithms.visualization.execution.ClientExecutionService;
 import com.majortom.algorithms.visualization.execution.ExecutionHandle;
@@ -58,25 +50,25 @@ import com.majortom.algorithms.visualization.execution.JsonExecutionExporter;
 import com.majortom.algorithms.visualization.execution.LocalClientExecutionService;
 import com.majortom.algorithms.visualization.execution.RunHistoryPolicy;
 import com.majortom.algorithms.visualization.execution.RunHistoryService;
-import com.majortom.algorithms.visualization.runtime.PlaybackController;
+import com.majortom.algorithms.visualization.impl.controller.ExecutionComparisonDialog;
+import com.majortom.algorithms.visualization.structure.HashRuntimeTypeSupport;
+import com.majortom.algorithms.visualization.structure.RuntimeValueTypeSupport;
 import com.majortom.algorithms.visualization.runtime.ReducedEventTimeline;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.DoubleProperty;
-import javafx.beans.property.LongProperty;
-import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.ReadOnlyBooleanProperty;
 import javafx.beans.property.ReadOnlyLongProperty;
 import javafx.beans.property.ReadOnlyObjectProperty;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleDoubleProperty;
-import javafx.beans.property.SimpleLongProperty;
-import javafx.beans.property.SimpleObjectProperty;
+import javafx.fxml.FXML;
 import javafx.fxml.Initializable;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.Slider;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
+import javafx.stage.Window;
 
 import java.net.URL;
 import java.time.Duration;
@@ -85,14 +77,13 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
 /**
  * 所有模块控制器共享的执行、日志、指标及回放宿主。
  *
- * <p>模块控制器只提交 ExecutionOperation 和 EventReducer，不直接管理线程，
+ * <p>模块控制器提交 AlgorithmRunRequest，不直接管理线程，
  * 也不直接按算法步骤修改 JavaFX 画面。{@link #startAlgorithm} 创建一次独立会话：
  * Runtime 顺序记录事实事件 → Reducer 产生不可变 ViewState →
  * StructureRenderDriver 提交渲染意图 → RenderFramework 调度 JavaFX 提交。
@@ -107,7 +98,6 @@ import java.util.function.Supplier;
  */
 public abstract class BaseController<S> implements Initializable {
 
-    private static final long LIVE_STATS_REFRESH_INTERVAL_NANOS = 50_000_000L;
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
     private static final ComponentRegistry COMPONENTS = ComponentDiscovery.discover();
     private static final RunHistoryService DEFAULT_EXECUTION_HISTORY =
@@ -148,28 +138,16 @@ public abstract class BaseController<S> implements Initializable {
     private final ControllerExecutionArchive executionArchive;
     private final BooleanProperty running = new SimpleBooleanProperty(false);
     private final BooleanProperty paused = new SimpleBooleanProperty(false);
-    private final LongProperty structureRevision = new SimpleLongProperty();
-    private final ObjectProperty<EventEnvelope> presentationEvent = new SimpleObjectProperty<>();
-    private int presentationEventIndex = -1;
-    private int liveEventIndex = -1;
-    /** Invalidates timeline marker presentation only when the event stream changes. */
-    private long executionEventRevision;
-    private final Timeline structureTimeline = new Timeline();
-    private List<EventEnvelope> structureEventSnapshot = List.of();
-    private int structureEventSnapshotSize = -1;
-    /** Reused between statistics refreshes; reset whenever the history snapshot changes. */
-    private StructureMetricsContext structureMetricsContext;
-    private S latestViewState;
-    private long liveVisualFrameCount;
-    private S latestStructureState;
+    private final ControllerStructureState<S> structureState;
+    private final ControllerStructureHistory structureHistory;
     private ExecutionHandle currentSession;
     private ClientExecutionRecord lastExecution;
+    private final ControllerResultPresentation resultPresentation;
     private ExecutionAnchorTimeline lastExecutionAnchors;
-    private ExecutionAnchorTimeline lastStructureExecutionAnchors;
-    private ReducedEventTimeline<S> lastTimeline;
-    private PlaybackController<S> replayController;
-    private final ControllerReplayControls<S> replayControls;
-    private long lastLiveStatsRefreshNanos;
+
+    private final ControllerWorkbenchActions workbenchActions;
+    private final ControllerPlaybackSession<S> playback;
+    private final ControllerExecutionLifecycle<S> lifecycle;
     private long completionGeneration;
     private final RuntimeMetricTracker runtimeMetricTracker = new RuntimeMetricTracker();
     // Used only for overview metrics. The authoritative history remains in ExecutionSession.
@@ -206,8 +184,6 @@ public abstract class BaseController<S> implements Initializable {
             InputFingerprint inputFingerprint,
             ExecutionExporter executionExporter) {
         this.visualizer = visualizer;
-        this.replayControls = new ControllerReplayControls<>(visualizer, running::get,
-                this::hasExecutionData, this::updatePlaybackSpeed, this::seekTimelineDuringDrag);
         this.renderSurfaceHost = Objects.requireNonNull(renderSurfaceHost, "renderSurfaceHost");
         if (visualizer == null) {
             this.renderSurface = null;
@@ -222,9 +198,53 @@ public abstract class BaseController<S> implements Initializable {
         this.presentationCursorPort = renderPort instanceof PresentationCursorPort cursorPort
                 ? cursorPort
                 : null;
+        this.structureState = new ControllerStructureState<>(visualizer, renderDriver,
+                this::onPresentationStateChanged);
+        this.structureHistory = new ControllerStructureHistory(
+                () -> disposed,
+                this::moduleId,
+                this::structureLogScopeId,
+                this::invalidateExecutionForStructureChange,
+                this::profileStructureOperation,
+                this::publishPresentationCursor,
+                logChannels::appendStructureEvents,
+                this::appendStructureLog);
+        this.workbenchActions = new ControllerWorkbenchActions(
+                running::get,
+                paused::get,
+                this::hasPlaybackData,
+                this::hasExecutionRecord,
+                () -> running.get() && paused.get() && currentSession != null,
+                this::isReplayActive,
+                this::handleAlgorithmStart,
+                this::togglePause,
+                this::reset,
+                this::toggleReplay,
+                this::stepBackward,
+                this::stepForward,
+                this::exportExecution,
+                this::compareExecutions);
+        this.resultPresentation = new ControllerResultPresentation(
+                () -> lastExecution, this::presentAlgorithmOutput);
+        this.playback = new ControllerPlaybackSession<>(visualizer, running::get, paused::get,
+                paused::set, () -> currentSession, this::renderViewState,
+                this::refreshStatsDisplay, this::updatePlaybackButtonState,
+                this::appendLog, this::publishPresentationCursor);
         this.execution = Objects.requireNonNull(execution, "execution");
         this.executionArchive = new ControllerExecutionArchive(executionHistory, inputFingerprint,
                 executionExporter, this::appendLog, this::handleAlgorithmError);
+        this.lifecycle = new ControllerExecutionLifecycle<>(
+                executionArchive, playback, indexedMetricEvents,
+                () -> disposed, running::set, paused::set,
+                () -> currentSession, session -> currentSession = session,
+                () -> completionGeneration, generation -> completionGeneration = generation,
+                anchors -> lastExecutionAnchors = anchors,
+                record -> lastExecution = record,
+                statistics -> stats = statistics,
+                this::updatePlaybackButtonState, this::refreshStatsDisplay,
+                playback::prepareTimelineControls, this::refreshPresentationSelection,
+                this::appendLog, this::handleAlgorithmError, this::moduleId,
+                delayMs::get, this::onAlgorithmFinished, logChannels::appendAlgorithmEvent);
     }
 
     @Override
@@ -235,25 +255,20 @@ public abstract class BaseController<S> implements Initializable {
     /**
      * 所有工作台算法的唯一启动通道。
      *
-     * <p>准备初始 reducer 状态、清除旧会话/回放游标，再创建真实运行；
-     * operation 会在 worker 执行，presenter 只收到 reducer 归约的状态。
-     * 这里的 input 是记录/历史用的输入快照，不是算法可变工作区。
+     * <p>先恢复工作副本，再创建记录会话。算法在 worker 执行，呈现层
+     * 根据 reducer 的状态渲染。运行历史使用请求中捕获的输入和参数。
      */
-    protected final void startAlgorithm(
-            String algorithmId,
-            Object input,
-            ExecutionOperation<?> operation,
-            Supplier<? extends EventReducer<S>> reducerFactory) {
+    private void startAlgorithm(AlgorithmRunRequest<S> request) {
         if (disposed) {
             throw new IllegalStateException("Controller is disposed");
         }
+        String algorithmId = request.descriptor().id();
+        AlgorithmTypeSignature inputTypes = currentInputTypes(request.descriptor().typeSignature());
+        ExecutionOperation<?> operation = request.prepareOperation();
+        Supplier<? extends EventReducer<S>> reducerFactory = request.reducerFactory();
         stopAlgorithm();
         activateAlgorithmLog(algorithmId);
         clearExecutionState();
-        liveVisualFrameCount = 0L;
-        liveEventIndex = -1;
-        presentationEventIndex = -1;
-        lastLiveStatsRefreshNanos = 0L;
         refreshStatsDisplay();
 
         EventReducer<S> liveReducer = reducerFactory.get();
@@ -273,13 +288,25 @@ public abstract class BaseController<S> implements Initializable {
                 algorithmId,
                 profiledOperation,
                 liveReducer,
-                this::consumeLiveEvents,
+                lifecycle::consumeLiveEvents,
                 this::renderLiveState,
                 this::updateLiveStatistics,
-                replayControls::liveDelayMillis);
+                playback::liveDelayMillis);
         ExecutionHandle session = currentSession;
         session.presentationCompletion().whenComplete((result, error) -> FxDispatch.defer(
-                () -> finishExecution(session, algorithmId, input, reducerFactory, result, error)));
+                () -> lifecycle.finish(session, algorithmId, request.input(), inputTypes,
+                        reducerFactory, result, error)));
+    }
+
+    /** Captures mutable Workbench type selectors before the worker can observe a later choice. */
+    private AlgorithmTypeSignature currentInputTypes(AlgorithmTypeSignature descriptorTypes) {
+        if (this instanceof HashRuntimeTypeSupport hash) {
+            return AlgorithmTypeSignature.of(hash.runtimeKeyType(), hash.runtimeHashValueType());
+        }
+        if (this instanceof RuntimeValueTypeSupport typed) {
+            return AlgorithmTypeSignature.of(typed.runtimeValueType());
+        }
+        return descriptorTypes;
     }
 
     protected final <T> T structure(String id, Class<T> contract) {
@@ -294,49 +321,12 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Executes one editable structure mutation through the shared Runtime and records its event history. */
     protected final boolean executeStructureOperation(String operationId, ExecutionOperation<?> operation) {
-        if (disposed) {
-            throw new IllegalStateException("Controller is disposed");
-        }
-        Objects.requireNonNull(operationId, "operationId");
-        Objects.requireNonNull(operation, "operation");
-        invalidateExecutionForStructureChange();
-        int eventStart = structureTimeline.size();
-        String runtimeOperationId = "structure." + moduleId() + "." + operationId;
-        ExecutionOperation<?> profiledOperation = profileOperation(
-                TelemetryScopeId.structure(structureLogScopeId(), operationId),
-                operation,
-                false);
-        ExecutionAnchorRecorder executionAnchorRecorder = new ExecutionAnchorRecorder();
-        EventSink structureEventSink = event -> {
-            structureTimeline.accept(event);
-            executionAnchorRecorder.accept(event);
-            publishPresentationCursor(PresentationCursor.completedEvent(
-                    event.runId(), event.sequence(), PresentationCursor.Mode.LIVE));
-        };
-        ExecutionResult result = new ExecutionRuntime().execute(
-                runtimeOperationId, moduleId(), structureEventSink, RunControl.unrestricted(), profiledOperation);
-        lastStructureExecutionAnchors = executionAnchorRecorder.snapshot().orElse(null);
-        logChannels.appendStructureEvents(structureTimeline.eventsSince(eventStart));
-        if (result.status() == ExecutionStatus.COMPLETED) {
-            return true;
-        }
-        String message = result.failure().map(failure -> failure.message()).orElse("Structure operation failed");
-        appendStructureLog(message);
-        return false;
+        return structureHistory.execute(operationId, operation);
     }
 
     /** Records a non-mutation auxiliary event such as snapshot lifecycle state. */
     public final boolean recordAuxiliaryEvent(String operationId, ExecutionEvent event) {
-        Objects.requireNonNull(event, "event");
-        int eventStart = structureTimeline.size();
-        String runtimeOperationId = "structure." + moduleId() + "." + operationId;
-        ExecutionResult result = new ExecutionRuntime().execute(
-                runtimeOperationId, moduleId(), structureTimeline, RunControl.unrestricted(), () -> {
-                    ExecutionEvents.emit(event);
-                    return null;
-                });
-        logChannels.appendStructureEvents(structureTimeline.eventsSince(eventStart));
-        return result.status() == ExecutionStatus.COMPLETED;
+        return structureHistory.recordAuxiliaryEvent(operationId, event);
     }
 
     private ExecutionOperation<?> profileOperation(TelemetryScopeId scope, ExecutionOperation<?> operation,
@@ -344,25 +334,24 @@ public abstract class BaseController<S> implements Initializable {
         return memoryProfile.profileOperation(scope, operation, exposeAsActiveAlgorithm);
     }
 
+    private ExecutionOperation<?> profileStructureOperation(TelemetryScopeId scope,
+            ExecutionOperation<?> operation) {
+        return profileOperation(scope, operation, false);
+    }
+
     /** Keeps a stable immutable history between structure operations. */
     public final List<EventEnvelope> structureEvents() {
-        int size = structureTimeline.size();
-        if (structureEventSnapshotSize != size) {
-            structureEventSnapshot = structureTimeline.events();
-            structureEventSnapshotSize = size;
-            structureMetricsContext = null;
-        }
-        return structureEventSnapshot;
+        return structureHistory.events();
     }
 
     public final void stopAlgorithm() {
         // Invalidate pending timeline-index results when a run is replaced or
         // its visualizer is disposed before indexing finishes.
         completionGeneration++;
-        stopReplay();
+        playback.stopReplay();
         if (currentSession != null) {
             currentSession.close();
-            executionEventRevision++;
+            playback.incrementExecutionEventRevision();
         }
         currentSession = null;
         running.set(false);
@@ -371,138 +360,31 @@ public abstract class BaseController<S> implements Initializable {
     }
 
     public final void togglePause() {
-        if (replayController != null && !running.get()) {
-            if (replayController.isPlaying()) {
-                replayController.pause();
-                if (visualizer != null) visualizer.pauseAnimations();
-                paused.set(true);
-                republishCurrentPresentationCursor(PresentationCursor.Mode.REPLAY);
-            } else {
-                replayController.play();
-                if (visualizer != null) visualizer.resumeAnimations();
-                paused.set(false);
-                republishCurrentPresentationCursor(PresentationCursor.Mode.REPLAY);
-            }
-            refreshStatsDisplay();
-            return;
-        }
-        if (currentSession == null || !running.get()) {
-            return;
-        }
-        if (paused.get()) {
-            currentSession.resumeExecution();
-            if (visualizer != null) visualizer.resumeAnimations();
-            paused.set(false);
-            republishCurrentPresentationCursor(PresentationCursor.Mode.LIVE);
-        } else {
-            currentSession.pauseExecution();
-            if (visualizer != null) visualizer.pauseAnimations();
-            paused.set(true);
-            republishCurrentPresentationCursor(PresentationCursor.Mode.LIVE);
-        }
-        updatePlaybackButtonState();
+        playback.togglePause();
     }
 
     public final void toggleReplay() {
-        if (!hasExecutionData() || running.get()) {
-            return;
-        }
-        if (replayController.isPlaying()) {
-            replayController.pause();
-            if (visualizer != null) visualizer.pauseAnimations();
-            paused.set(true);
-            republishCurrentPresentationCursor(PresentationCursor.Mode.REPLAY);
-            refreshStatsDisplay();
-            return;
-        }
-        if (visualizer != null) visualizer.resumeAnimations();
-        if (replayController.currentIndex() + 1 >= replayController.frameCount()) {
-            replayController.restart();
-            if (replayController.stepForward()) {
-                syncTimelineSlider(replayController.currentIndex(), replayController.frameCount());
-            }
-        }
-        replayController.play();
-        paused.set(false);
-        republishCurrentPresentationCursor(PresentationCursor.Mode.REPLAY);
-        refreshStatsDisplay();
+        playback.toggleReplay();
     }
 
     /** Advances one replay frame while leaving playback paused. */
     public final boolean stepForward() {
-        if (running.get()) {
-            if (currentSession == null || !paused.get()) {
-                return false;
-            }
-            if (visualizer != null) visualizer.stepAnimations();
-            currentSession.stepExecution();
-            return true;
-        }
-        if (!hasExecutionData()) {
-            return false;
-        }
-        boolean canAdvance = replayController.currentIndex() + 1 < replayController.frameCount();
-        if (canAdvance && visualizer != null) visualizer.stepAnimations();
-        boolean advanced = replayController.stepForward();
-        paused.set(true);
-        if (advanced) {
-            syncTimelineSlider(replayController.currentIndex(), replayController.frameCount());
-        }
-        refreshStatsDisplay();
-        return advanced;
+        return playback.stepForward();
     }
 
     /** Rewinds one replay frame while leaving playback paused. */
     public final boolean stepBackward() {
-        if (!hasExecutionData() || running.get()) {
-            return false;
-        }
-        boolean canRewind = replayController.currentIndex() > 0;
-        if (canRewind && visualizer != null) visualizer.stepAnimations();
-        boolean rewound = replayController.stepBackward();
-        paused.set(true);
-        if (rewound) {
-            syncTimelineSlider(replayController.currentIndex(), replayController.frameCount());
-        }
-        refreshStatsDisplay();
-        return rewound;
+        return playback.stepBackward();
     }
 
     /** Moves the replay cursor to the first available frame and leaves playback paused. */
     public final boolean jumpToStart() {
-        if (!hasExecutionData() || running.get() || replayController == null) {
-            return false;
-        }
-        stopReplay();
-        beginScrubbing();
-        long generation = replayControls.scrubGeneration();
-        boolean moved = seekReplayFrame(0);
-        releaseScrubbingAfterQueuedRender(generation);
-        paused.set(true);
-        if (moved) {
-            syncTimelineSlider(0, replayController.frameCount());
-        }
-        refreshStatsDisplay();
-        return moved;
+        return playback.jumpToStart();
     }
 
     /** Moves the replay cursor to the last available frame and leaves playback paused. */
     public final boolean jumpToEnd() {
-        if (!hasExecutionData() || running.get() || replayController == null) {
-            return false;
-        }
-        stopReplay();
-        beginScrubbing();
-        long generation = replayControls.scrubGeneration();
-        int last = Math.max(0, replayController.frameCount() - 1);
-        boolean moved = seekReplayFrame(last);
-        releaseScrubbingAfterQueuedRender(generation);
-        paused.set(true);
-        if (moved) {
-            syncTimelineSlider(last, replayController.frameCount());
-        }
-        refreshStatsDisplay();
-        return moved;
+        return playback.jumpToEnd();
     }
 
     /**
@@ -511,7 +393,7 @@ public abstract class BaseController<S> implements Initializable {
      * a replayable timeline.
      */
     public final void endAlgorithm() {
-        stopReplay();
+        playback.stopReplay();
         if (currentSession != null && running.get()) {
             currentSession.close();
         }
@@ -526,38 +408,7 @@ public abstract class BaseController<S> implements Initializable {
     }
 
     public final void seekTimeline(double progress) {
-        if (!hasExecutionData()) {
-            return;
-        }
-        boolean dragActive = replayControls.isSliderChanging();
-        if (!dragActive) {
-            beginScrubbing();
-        }
-        seekTimelineDuringDrag(progress);
-        if (!dragActive) {
-            releaseScrubbingAfterQueuedRender(replayControls.scrubGeneration());
-        }
-    }
-
-    private void seekTimelineDuringDrag(double progress) {
-        if (!hasExecutionData()) {
-            return;
-        }
-        stopReplay();
-        int size = lastTimeline.size();
-        int index = (int) Math.round(progress * (size - 1));
-        index = Math.max(0, Math.min(size - 1, index));
-        if (!seekReplayFrame(index)) {
-            return;
-        }
-        paused.set(true);
-        syncTimelineSlider(index, size);
-    }
-
-    private void beginScrubbing() { replayControls.beginScrubbing(); }
-
-    private void releaseScrubbingAfterQueuedRender(long generation) {
-        replayControls.releaseScrubbingAfterQueuedRender(generation);
+        playback.seekTimeline(progress);
     }
 
     public final boolean hasExecutionData() {
@@ -566,7 +417,7 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Returns whether a visible timeline can be replayed, even for an incomplete run. */
     public final boolean hasPlaybackData() {
-        return lastTimeline != null && !lastTimeline.isEmpty() && replayController != null;
+        return playback.hasPlaybackData();
     }
 
     /** Returns whether the run has a validated, terminal execution record. */
@@ -579,149 +430,35 @@ public abstract class BaseController<S> implements Initializable {
     }
 
     public final void compareExecutions() {
-        executionArchive.compare(lastExecution);
-    }
-
-    private void finishExecution(
-            ExecutionHandle session,
-            String algorithmId,
-            Object input,
-            Supplier<? extends EventReducer<S>> reducerFactory,
-            ExecutionResult result,
-            Throwable error) {
-        if (session != currentSession) {
+        if (lastExecution == null) {
+            appendLog("No execution data available for comparison.");
             return;
         }
-        List<EventEnvelope> events = session.events();
-        lastExecutionAnchors = session.executionAnchors().orElse(null);
-        session.closeObserver();
-        session.close();
-        running.set(false);
-        paused.set(false);
-        updatePlaybackButtonState();
-        currentSession = null;
-        executionEventRevision++;
-        EventReducer<S> reducer = reducerFactory.get();
-        long expectedCompletionGeneration = ++completionGeneration;
-        // The complete event stream can be large. Its checkpoint/frame index
-        // is pure CPU work and must not block the JavaFX application thread.
-        CompletableFuture.supplyAsync(() -> new ReducedEventTimeline<>(events, reducer))
-                .whenComplete((timeline, indexFailure) -> FxDispatch.defer(() -> {
-                    if (disposed || expectedCompletionGeneration != completionGeneration) {
-                        return;
-                    }
-                    if (indexFailure != null) {
-                        Throwable cause = indexFailure;
-                        if (indexFailure instanceof CompletionException && indexFailure.getCause() != null) {
-                            cause = indexFailure.getCause();
-                        }
-                        handleAlgorithmError(cause);
-                        refreshStatsDisplay();
-                        return;
-                    }
-                    finishIndexedExecution(session, algorithmId, input, result, error, reducer, events, timeline);
-                }));
-    }
-
-    /** All UI changes stay on JavaFX; only authoritative index construction is off-thread. */
-    private void finishIndexedExecution(
-            ExecutionHandle session,
-            String algorithmId,
-            Object input,
-            ExecutionResult result,
-            Throwable error,
-            EventReducer<S> reducer,
-            List<EventEnvelope> events,
-            ReducedEventTimeline<S> timeline) {
-        // The observer stream normally contains every event. If a custom
-        // execution adapter omitted callbacks, recover the full authoritative history.
-        if (indexedMetricEvents.size() != events.size()) {
-            indexedMetricEvents.replaceWith(events);
+        List<ClientExecutionRecord> records = executionArchive.comparisonRecords(lastExecution);
+        if (records.isEmpty()) {
+            appendLog("No comparable executions found for the same input.");
+            return;
         }
-        stats = timeline.statistics();
-        Duration eventSpan = stats.eventSpan();
-        ExecutionSummary summary = ExecutionSummary.from(stats, session.resourceUsage()).withTiming(
-                ExecutionTiming.of(eventSpan, session.totalDuration()));
-        lastExecution = executionArchive.createRecord(
-                moduleId(), algorithmId, input, result, error, summary, events, lastExecutionAnchors, timeline.size());
-        lastTimeline = timeline;
-        executionEventRevision++;
-        replacePlaybackController(reducer, timeline);
-        if (lastExecution != null) {
-            executionArchive.retain(lastExecution);
-        }
-        prepareTimelineControls();
-        if (!timeline.isEmpty()) {
-            int lastFrame = timeline.size() - 1;
-            if (seekReplayFrame(lastFrame)) {
-                syncTimelineSlider(lastFrame, timeline.size());
-                refreshPresentationSelection();
-            }
-        }
-        if (error != null) {
-            Throwable cause = error;
-            if (error instanceof CompletionException && error.getCause() != null) {
-                cause = error.getCause();
-            }
-            handleAlgorithmError(cause);
-        } else if (result != null && result.failure().isPresent()) {
-            appendLog("Runtime Error: " + result.failure().get().message());
-        } else if (result != null && result.status() == ExecutionStatus.CANCELLED) {
-            appendLog("Cancelled: " + algorithmId);
-        } else {
-            onAlgorithmFinished(result);
-        }
-        refreshStatsDisplay();
-    }
-
-    private void consumeLiveEvents(List<EventEnvelope> envelopes) {
-        Runnable task = () -> {
-            indexedMetricEvents.appendAll(envelopes);
-            if (!envelopes.isEmpty()) executionEventRevision++;
-            EventEnvelope lastVisible = null;
-            EventEnvelope lastEvent = null;
-            for (EventEnvelope envelope : envelopes) {
-                int eventIndex = ++liveEventIndex;
-                if (!(envelope.event() instanceof LogEvent)) {
-                    presentationEventIndex = eventIndex;
-                    lastVisible = envelope;
-                } else if (envelope.event() instanceof LogEvent logEvent) {
-                    logChannels.appendAlgorithmEvent(logEvent, envelope.timestamp());
-                }
-                lastEvent = envelope;
-            }
-            if (lastVisible != null)
-                presentationEvent.set(lastVisible);
-            if (lastEvent != null)
-                publishPresentationCursor(PresentationCursor.completedEvent(
-                        lastEvent.runId(), lastEvent.sequence(), PresentationCursor.Mode.LIVE));
-        };
-        if (FxDispatch.isFxThread()) {
-            task.run();
-        } else {
-            FxDispatch.defer(task);
-        }
+        FxDispatch.execute(() -> {
+            Window owner = compareBtn == null || compareBtn.getScene() == null
+                    ? null
+                    : compareBtn.getScene().getWindow();
+            ExecutionComparisonDialog.show(owner, records);
+        });
     }
 
     private void renderLiveState(S state) {
-        liveVisualFrameCount++;
+        playback.incrementLiveVisualFrameCount();
         runtimeMetricTracker.observe(RUNTIME_OVERVIEW.structures(), structureLogScopeId(), state);
-        renderViewState(state, replayControls.liveDelayMillis() == 0L);
-    }
-
-    private void renderState(S state) {
-        renderViewState(state);
+        renderViewState(state, playback.liveDelayMillis() == 0L);
     }
 
     protected final long visualFrameCount() {
         if (running.get()) {
-            return liveVisualFrameCount;
+            return playback.liveVisualFrameCount();
         }
-        if (lastTimeline == null) {
-            return 0L;
-        } else {
-            return lastTimeline.size();
-        }
+        ReducedEventTimeline<S> timeline = playback.lastTimeline();
+        return timeline == null ? 0L : timeline.size();
     }
 
     /**
@@ -735,27 +472,18 @@ public abstract class BaseController<S> implements Initializable {
         }
         stats = Objects.requireNonNull(liveStatistics, "liveStatistics");
         long now = System.nanoTime();
-        if (lastLiveStatsRefreshNanos == 0L
-                || now - lastLiveStatsRefreshNanos >= LIVE_STATS_REFRESH_INTERVAL_NANOS) {
-            lastLiveStatsRefreshNanos = now;
+        if (playback.shouldRefreshLiveStats(now)) {
             refreshStatsDisplay();
         }
     }
 
     /** Stores the semantic state separately from the visualizer's drawing cache. */
     protected final void renderViewState(S state) {
-        renderViewState(state, false);
+        structureState.renderViewState(state);
     }
 
     private void renderViewState(S state, boolean coalescible) {
-        if (state == null) {
-            return;
-        }
-        latestViewState = state;
-        if (visualizer != null) {
-            renderDriver.render(state, coalescible);
-        }
-        onPresentationStateChanged(state);
+        structureState.renderViewState(state, coalescible);
     }
 
     /** Called whenever the visible Algorithm presentation state advances or seeks to another frame. */
@@ -764,33 +492,25 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Re-resolves a persistent user selection against the currently visible Algorithm frame. */
     private void refreshPresentationSelection() {
-        if (latestViewState != null) {
-            onPresentationStateChanged(latestViewState);
+        S state = structureState.latestViewState();
+        if (state != null) {
+            onPresentationStateChanged(state);
         }
     }
 
     /** Renders a transient read-only preview without changing structure or algorithm cursors. */
     protected final void renderPreviewState(S state) {
-        if (state != null && visualizer != null) {
-            renderDriver.render(state);
-        }
+        structureState.renderPreviewState(state);
     }
 
     /** Stores an editable structure state without changing the algorithm cursor. */
     protected final void renderStructureState(S state) {
-        storeStructureState(state);
-        if (state != null && visualizer != null) {
-            renderDriver.render(state);
-        }
+        structureState.renderStructureState(state);
     }
 
     /** Updates the editable structure while keeping the current Algorithm visual frame on screen. */
     protected final void storeStructureState(S state) {
-        if (state == null) {
-            return;
-        }
-        latestStructureState = state;
-        structureRevision.set(structureRevision.get() + 1L);
+        structureState.storeStructureState(state);
     }
 
     /** Restores the structure page's state into the shared visualizer. */
@@ -805,20 +525,12 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Hook for modules that can preview a selected structure snapshot before execution starts. */
     protected void restoreAlgorithmState() {
-        if (latestViewState != null && visualizer != null) {
-            renderDriver.render(latestViewState);
-        }
+        structureState.restoreAlgorithmState();
     }
 
     /** Hook for modules that need to rebuild their structure projection. */
     protected void restoreStructureState() {
-        if (latestStructureState != null && visualizer != null) {
-            renderDriver.render(latestStructureState);
-            return;
-        }
-        if (latestViewState != null && visualizer != null) {
-            renderDriver.render(latestViewState);
-        }
+        structureState.restoreStructureState();
     }
 
     /** Requests a presentation-only commit after renderer-local UI state changes. */
@@ -828,12 +540,12 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Returns the latest reducer state observed by this module. */
     protected final S latestViewState() {
-        return latestViewState;
+        return structureState.latestViewState();
     }
 
     /** Returns the latest editable structure state retained by this module. */
     protected final S latestStructureState() {
-        return latestStructureState;
+        return structureState.latestStructureState();
     }
 
     /** Invalidates execution data after a module changes the algorithm input. */
@@ -857,93 +569,17 @@ public abstract class BaseController<S> implements Initializable {
         return true;
     }
 
-    private void stopReplay() {
-        if (replayController != null) {
-            replayController.pause();
-        }
-        if (visualizer != null) visualizer.resumeAnimations();
-        paused.set(false);
-    }
-
-    /** Applies a replay seek without allowing reducer or renderer failures to escape JavaFX callbacks. */
-    private boolean seekReplayFrame(int frameIndex) {
-        if (replayController == null) {
-            return false;
-        }
-        try {
-            replayController.seek(frameIndex);
-            return true;
-        } catch (RuntimeException exception) {
-            paused.set(true);
-            syncTimelineSlider(replayController.currentIndex(), replayController.frameCount());
-            String message = exception.getMessage();
-            if (message == null || message.isBlank()) {
-                message = exception.getClass().getSimpleName();
-            }
-            appendLog("Replay Error: " + message);
-            return false;
-        }
-    }
-
-    private void replacePlaybackController(EventReducer<S> reducer, ReducedEventTimeline<S> loadedTimeline) {
-        if (replayController != null) {
-            replayController.close();
-        }
-        replayController = new PlaybackController<>(reducer, state -> {
-            renderState(state);
-            PlaybackController<S> active = replayController;
-            ReducedEventTimeline<S> timeline = lastTimeline;
-            if (active != null) {
-                int frameIndex = active.currentIndex();
-                syncTimelineSlider(frameIndex, active.frameCount());
-                refreshStatsDisplay();
-                if (timeline != null && frameIndex >= 0 && frameIndex < timeline.size()) {
-                    presentationEventIndex = timeline.eventIndex(frameIndex);
-                    EventEnvelope event = timeline.event(frameIndex);
-                    presentationEvent.set(event);
-                    publishPresentationCursor(PresentationCursor.completedEvent(
-                            event.runId(), event.sequence(), PresentationCursor.Mode.REPLAY));
-                }
-            }
-        });
-        replayController.load(loadedTimeline);
-        updatePlaybackSpeed(delayMs.get());
-    }
-
-    private void updatePlaybackSpeed(double requestedDelayMillis) {
-        double effectiveDelayMillis = Math.max(1.0d, requestedDelayMillis);
-        double playbackSpeed = 100.0d / effectiveDelayMillis;
-        if (visualizer != null) {
-            visualizer.setPlaybackSpeed(playbackSpeed);
-        }
-        PlaybackController<S> active = replayController;
-        if (active != null) {
-            active.setSpeed(playbackSpeed);
-        }
-    }
-
-    private void prepareTimelineControls() { replayControls.prepareTimelineControls(); }
-
-    private void syncTimelineSlider(int index, int size) { replayControls.syncTimelineSlider(index, size); }
-
     private void clearExecutionState() {
-        executionEventRevision++;
         indexedMetricEvents.clear();
-        if (replayController != null) {
-            replayController.close();
-            replayController = null;
-        }
+        playback.clear();
+        lifecycle.clear();
         stats = ExecutionStatistics.empty();
         runtimeMetricTracker.reset();
         lastExecution = null;
+        resultPresentation.clear();
         lastExecutionAnchors = null;
-        lastTimeline = null;
-        latestViewState = null;
-        presentationEventIndex = -1;
-        liveEventIndex = -1;
-        presentationEvent.set(null);
+        structureState.clearAlgorithmState();
         clearPresentationCursor();
-        replayControls.clearTimeline();
     }
 
     protected final void appendLog(String message) {
@@ -1017,7 +653,7 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Concrete modules override this when their true editable structure root differs from the view state. */
     protected Object structureMemoryRoot() {
-        return latestStructureState != null ? latestStructureState : latestViewState;
+        return structureState.structureMemoryRoot();
     }
 
     public final void dispatchVisualizerReset() {
@@ -1054,16 +690,12 @@ public abstract class BaseController<S> implements Initializable {
         }
         disposed = true;
         stopAlgorithm();
-        if (replayController != null) {
-            replayController.close();
-            replayController = null;
-        }
         execution.close();
-        replayControls.dispose();
+        playback.dispose();
         if (delayMs.isBound()) {
             delayMs.unbind();
         }
-        clearGlobalButtonActions();
+        workbenchActions.clear();
     }
 
     protected void refreshStatsDisplay() {
@@ -1074,94 +706,12 @@ public abstract class BaseController<S> implements Initializable {
         updatePlaybackButtonState();
     }
 
+    private boolean isReplayActive() {
+        return playback.isReplayActive();
+    }
+
     private void updatePlaybackButtonState() {
-        boolean playbackUnavailable = running.get() || !hasPlaybackData();
-        if (pauseBtn != null) {
-            boolean replayActive = !running.get()
-                    && replayController != null
-                    && (replayController.isPlaying() || paused.get());
-            pauseBtn.setDisable(!running.get() && !replayActive);
-        }
-        if (replayBtn != null) {
-            replayBtn.setDisable(playbackUnavailable);
-        }
-        if (stepBackwardBtn != null) {
-            stepBackwardBtn.setDisable(playbackUnavailable);
-        }
-        if (stepForwardBtn != null) {
-            boolean liveStepAvailable = running.get() && paused.get() && currentSession != null;
-            boolean replayStepAvailable = !running.get() && hasPlaybackData();
-            stepForwardBtn.setDisable(!liveStepAvailable && !replayStepAvailable);
-        }
-        boolean recordUnavailable = running.get() || !hasExecutionRecord();
-        if (exportBtn != null) {
-            exportBtn.setDisable(recordUnavailable);
-        }
-        if (compareBtn != null) {
-            compareBtn.setDisable(recordUnavailable);
-        }
-    }
-
-    private void setupGlobalButtonActions() {
-        if (startBtn != null) {
-            startBtn.setOnAction(event -> handleAlgorithmStart());
-        }
-        if (pauseBtn != null) {
-            pauseBtn.setOnAction(event -> togglePause());
-        }
-        if (resetBtn != null) {
-            resetBtn.setOnAction(event -> reset());
-        }
-        if (replayBtn != null) {
-            replayBtn.setOnAction(event -> toggleReplay());
-        }
-        if (stepBackwardBtn != null) {
-            stepBackwardBtn.setOnAction(event -> {
-                if (!isRunning()) {
-                    stepBackward();
-                }
-            });
-        }
-        if (stepForwardBtn != null) {
-            stepForwardBtn.setOnAction(event -> {
-                if (!isRunning() || isPaused()) {
-                    stepForward();
-                }
-            });
-        }
-        if (exportBtn != null) {
-            exportBtn.setOnAction(event -> exportExecution());
-        }
-        if (compareBtn != null) {
-            compareBtn.setOnAction(event -> compareExecutions());
-        }
-    }
-
-    private void clearGlobalButtonActions() {
-        if (startBtn != null) {
-            startBtn.setOnAction(null);
-        }
-        if (pauseBtn != null) {
-            pauseBtn.setOnAction(null);
-        }
-        if (resetBtn != null) {
-            resetBtn.setOnAction(null);
-        }
-        if (replayBtn != null) {
-            replayBtn.setOnAction(null);
-        }
-        if (stepBackwardBtn != null) {
-            stepBackwardBtn.setOnAction(null);
-        }
-        if (stepForwardBtn != null) {
-            stepForwardBtn.setOnAction(null);
-        }
-        if (exportBtn != null) {
-            exportBtn.setOnAction(null);
-        }
-        if (compareBtn != null) {
-            compareBtn.setOnAction(null);
-        }
+        workbenchActions.update();
     }
 
     protected abstract String moduleId();
@@ -1172,9 +722,20 @@ public abstract class BaseController<S> implements Initializable {
 
     protected abstract void setupI18n();
 
-    public abstract void handleAlgorithmStart();
+    @FXML
+    public final void handleAlgorithmStart() {
+        if (isRunning()) {
+            return;
+        }
+        AlgorithmRunRequest<S> request = prepareAlgorithmRun();
+        if (request != null) {
+            startAlgorithm(request);
+        }
+    }
 
-    protected void onAlgorithmFinished(ExecutionResult result) {
+    protected abstract AlgorithmRunRequest<S> prepareAlgorithmRun();
+
+    protected void onAlgorithmFinished(AlgorithmInput input, ExecutionResult result) {
         appendLog(String.format("Finished. Event span: %dms", executionSummary()
                 .timing().eventSpan().toMillis()));
     }
@@ -1206,8 +767,9 @@ public abstract class BaseController<S> implements Initializable {
             this.startBtn.setDisable(false);
         }
         if (this.delaySlider != null) delayMs.bind(delaySlider.valueProperty());
-        replayControls.bind(delaySlider, timelineSlider);
-        setupGlobalButtonActions();
+        playback.bind(delaySlider, timelineSlider);
+        workbenchActions.bind(startBtn, pauseBtn, resetBtn, replayBtn,
+                stepBackwardBtn, stepForwardBtn, exportBtn, compareBtn);
         refreshStatsDisplay();
     }
 
@@ -1241,7 +803,7 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Lightweight marker invalidation, independent of the event snapshot size. */
     public final long executionEventRevision() {
-        return executionEventRevision;
+        return playback.executionEventRevision();
     }
 
     /**
@@ -1250,7 +812,8 @@ public abstract class BaseController<S> implements Initializable {
      * Normal executionEvents() remains a defensive snapshot for other consumers.
      */
     public final List<EventEnvelope> timelineMarkerEvents() {
-        return lastTimeline == null ? timelineMarkerLiveEvents : lastTimeline.events();
+        ReducedEventTimeline<S> timeline = playback.lastTimeline();
+        return timeline == null ? timelineMarkerLiveEvents : timeline.events();
     }
 
     /** Read-only execution stream for the Workbench timeline/event inspector. */
@@ -1258,71 +821,35 @@ public abstract class BaseController<S> implements Initializable {
         if (currentSession != null) {
             return List.copyOf(currentSession.events());
         }
-        if (lastTimeline != null) {
-            return lastTimeline.events();
+        ReducedEventTimeline<S> timeline = playback.lastTimeline();
+        if (timeline != null) {
+            return timeline.events();
         }
         return List.of();
     }
 
     /** Current event selected by the live presentation cursor or replay cursor. */
     public final EventEnvelope currentPresentationEvent() {
-        EventEnvelope visible = presentationEvent.get();
-        if (visible != null) {
-            return visible;
-        }
-        if (lastTimeline != null && !lastTimeline.isEmpty()) {
-            int index = lastTimeline.currentIndex();
-            if (index < 0) {
-                index = lastTimeline.size() - 1;
-            }
-            return lastTimeline.event(Math.max(0, Math.min(index, lastTimeline.size() - 1)));
-        }
-        return null;
+        return playback.currentPresentationEvent();
     }
 
     /** Presentation-only cursor used by the Workbench event inspector/timeline shell. */
     public final ReadOnlyObjectProperty<EventEnvelope> presentationEventProperty() {
-        return presentationEvent;
+        return playback.presentationEventProperty();
     }
 
     public final int presentationEventIndex() {
-        return presentationEventIndex;
+        return playback.presentationEventIndex();
     }
 
     /** Exact authoritative event inspection with canvas state resolved at-or-before that event. */
     public final void seekEventIndex(int eventIndex) {
-        ReducedEventTimeline<S> timeline = lastTimeline;
-        if (timeline == null || running.get()) return;
-        List<EventEnvelope> events = timeline.events();
-        if (events.isEmpty()) return;
-        int exactEventIndex = Math.max(0, Math.min(events.size() - 1, eventIndex));
-        int frameIndex = timeline.frameIndexAtOrBeforeEvent(exactEventIndex);
-        stopReplay();
-        beginScrubbing();
-        long generation = replayControls.scrubGeneration();
-        try {
-            if (frameIndex >= 0) {
-                if (!seekReplayFrame(frameIndex)) {
-                    return;
-                }
-                syncTimelineSlider(frameIndex, timeline.size());
-            } else if (visualizer != null) {
-                renderState(timeline.initialState());
-            }
-        } finally {
-            releaseScrubbingAfterQueuedRender(generation);
-        }
-        paused.set(true);
-        presentationEventIndex = exactEventIndex;
-        EventEnvelope exactEvent = events.get(exactEventIndex);
-        presentationEvent.set(exactEvent);
-        publishPresentationCursor(PresentationCursor.completedEvent(
-                exactEvent.runId(), exactEvent.sequence(), PresentationCursor.Mode.REPLAY));
+        playback.seekEventIndex(eventIndex);
     }
 
     /** Monotonic anchors for the latest editable-structure operation. */
     public final Optional<ExecutionAnchorTimeline> latestStructureExecutionAnchors() {
-        return Optional.ofNullable(lastStructureExecutionAnchors);
+        return structureHistory.latestExecutionAnchors();
     }
 
     /** Monotonic algorithm anchors retained even when no terminal history record can be created. */
@@ -1369,13 +896,18 @@ public abstract class BaseController<S> implements Initializable {
         return lastExecution.result().status().name();
     }
 
+    public final AlgorithmResultPresentation latestResultPresentation() {
+        return resultPresentation.latest();
+    }
+
     public final String latestResultText() {
-        if (lastExecution == null) return I18N.text("label.workspace.result.none");
-        ExecutionResult result = lastExecution.result();
-        if (result.failure().isPresent()) {
-            return result.failure().get().code() + "\n" + result.failure().get().message();
-        }
-        return result.output().map(String::valueOf).orElse(result.status().name());
+        return latestResultPresentation().text();
+    }
+
+    protected AlgorithmResultPresentation presentAlgorithmOutput(
+            String algorithmId, AlgorithmInput input, Object output) {
+        return new AlgorithmResultPresentation(
+                output == null ? ExecutionStatus.COMPLETED.name() : String.valueOf(output));
     }
 
     /** Authoritative statistics at the current live/replay presentation cursor. */
@@ -1404,25 +936,21 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Complete structured overview for the current algorithm frame (or structure state when idle). */
     public final RuntimeOverviewModel runtimeOverview() {
-        S state = latestViewState != null ? latestViewState : latestStructureState;
+        S currentView = structureState.latestViewState();
+        S state = currentView != null ? currentView : structureState.latestStructureState();
         return buildRuntimeOverview(state);
     }
 
     /** Structured overview for the editable structure, independent of algorithm playback. */
     public final RuntimeOverviewModel structureOverview() {
-        return buildRuntimeOverview(latestStructureState);
+        return buildRuntimeOverview(structureState.latestStructureState());
     }
 
     private RuntimeOverviewModel buildRuntimeOverview(S state) {
-        structureEvents(); // Refresh the shared immutable snapshot when an operation appended events.
         String structureId = structureLogScopeId();
-        if (structureMetricsContext == null
-                || !structureMetricsContext.structureId().equals(structureId)) {
-            structureMetricsContext = new StructureMetricsContext(structureId, structureEventSnapshot);
-        }
         return RUNTIME_OVERVIEW.build(
                 state,
-                structureMetricsContext,
+                structureHistory.metricsContext(structureId),
                 stats,
                 indexedMetricEvents,
                 executionSummary(),
@@ -1431,8 +959,7 @@ public abstract class BaseController<S> implements Initializable {
     }
 
     private Optional<Duration> currentPlaybackDuration() {
-        if (replayController == null) return Optional.empty();
-        return Optional.of(replayController.playbackDuration());
+        return playback.playbackDuration();
     }
 
     public final ReadOnlyBooleanProperty runningProperty() {
@@ -1445,7 +972,7 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Changes whenever the module publishes a new editable structure state. */
     public final ReadOnlyLongProperty structureRevisionProperty() {
-        return structureRevision;
+        return structureState.revisionProperty();
     }
 
     public final boolean isRunning() {
@@ -1458,20 +985,7 @@ public abstract class BaseController<S> implements Initializable {
 
     /** Returns whether a recorded timeline is currently auto-playing. */
     public final boolean isPlaybackPlaying() {
-        return replayController != null && replayController.isPlaying();
+        return playback.isPlaybackPlaying();
     }
-
-    private String formatSummaryMessage(ExecutionSummary summary) {
-        ExecutionTiming timing = summary.timing();
-        ResourceUsage resources = summary.resources();
-        return String.format(
-                "%s | %s | %s | %s | %s",
-                I18N.text("stats.event.span", timing.eventSpan().toMillis()),
-                I18N.text("stats.total.time", ControllerExecutionArchive.formatDuration(timing.totalDuration())),
-                I18N.text("stats.playback.time", ControllerExecutionArchive.formatDuration(currentPlaybackDuration())),
-                I18N.text("stats.cpu.time", ControllerExecutionArchive.formatNanos(resources.cpuTimeNanos())),
-                I18N.text("stats.memory.peak", ControllerExecutionArchive.formatBytes(resources.peakMemoryBytes())));
-    }
-
 
 }

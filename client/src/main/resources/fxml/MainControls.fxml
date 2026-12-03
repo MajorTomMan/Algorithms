@@ -456,6 +456,9 @@
                                                     </HBox>
                                                 </HBox>
 
+                                                <Button fx:id="compareBtn" text="Compare runs" disable="true"
+                                                    styleClass="compact-button" />
+
                                                 <VBox spacing="8" styleClass="runtime-metrics-section">
                                                     <Label fx:id="structureMetricsHeadingLabel"
                                                         text="STRUCTURE"
@@ -735,7 +738,6 @@
                             visible="false" />
                         <Label fx:id="delayLabel" managed="false" visible="false" />
                         <Button fx:id="exportBtn" managed="false" visible="false" />
-                        <Button fx:id="compareBtn" managed="false" visible="false" />
                     </PlaybackToolbar>
 
                     <VBox fx:id="timelineDetailPanel" managed="false" visible="false"

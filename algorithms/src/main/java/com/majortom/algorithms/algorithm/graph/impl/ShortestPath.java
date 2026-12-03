@@ -7,7 +7,6 @@ import com.majortom.algorithms.algorithm.graph.model.Road;
 import com.majortom.algorithms.algorithm.io.AlgorithmResourceLoader;
 import com.majortom.algorithms.core.annotation.Algorithm;
 import com.majortom.algorithms.core.annotation.AlgorithmEntry;
-import com.majortom.algorithms.core.annotation.AlgorithmInitialize;
 import com.majortom.algorithms.core.domain.observation.GraphObservationDomains;
 import com.majortom.algorithms.core.event.algorithm.AlgorithmEvent;
 import com.majortom.algorithms.core.runtime.AlgorithmEvents;
@@ -30,18 +29,6 @@ import java.util.PriorityQueue;
 @Algorithm(id = ShortestPath.ID, name = "最短路径", types = {City.class}, structure = GraphStructure.class)
 public final class ShortestPath {
   public static final String ID = "shortest-path";
-  private static final String DEFAULT_DATASET = "demo";
-  private String fromId = "sz";
-  private String toId = "gz";
-
-  @AlgorithmInitialize
-  public void init(GraphStructure<City> graph) {
-    RoadDataset dataset = loadDataset(setting("ALGORITHMS_ROAD_DATASET", DEFAULT_DATASET));
-    fromId = setting("ALGORITHMS_ROAD_FROM", dataset.fromId());
-    toId = setting("ALGORITHMS_ROAD_TO", dataset.toId());
-    graph.initialize(dataset.createGraph(graph.direction()).snapshot());
-  }
-
   /** Loads a preset explicitly without altering any caller graph. */
   public static RoadDataset loadDataset(String dataset) {
     if (dataset == null || !dataset.matches("[a-z0-9-]+")) {
@@ -55,8 +42,9 @@ public final class ShortestPath {
   }
 
   @AlgorithmEntry
-  public Optional<Route> execute(GraphStructure<City> graph) {
-    return find(graph, fromId, toId);
+  public RouteResult execute(GraphStructure<City> graph, RouteOptions options) {
+    Route route = find(graph, options.fromId(), options.toId()).orElse(null);
+    return new RouteResult(options.fromId(), options.toId(), route);
   }
 
   /** 不读取示例资源；在调用者提供的图中按业务 ID 查询。 */
@@ -164,22 +152,24 @@ public final class ShortestPath {
     return found;
   }
 
-  private static String setting(String name, String fallback) {
-    String value = System.getenv(name);
-    if (value == null || value.isBlank()) {
-      return fallback;
-    }
-    return value.strip();
-  }
-
   private record Pending(Vertex<City> vertex, double distance) {}
   private record Previous(Vertex<City> vertex, Edge<City> edge, double weight) {}
   public record Dataset(String name, String cities, String roads, String fromId, String toId) {}
+  public record RouteOptions(String fromId, String toId) {
+    public RouteOptions {
+      if (fromId == null || fromId.isBlank() || toId == null || toId.isBlank()) {
+        throw new IllegalArgumentException("route endpoints are required");
+      }
+    }
+  }
   public record RoadDataset(Region region, String fromId, String toId) {
     public Graph<City> createGraph(GraphDirection direction) {
       return Graph.from(direction, City.class, region);
     }
   }
+  /** An unreachable destination has a null route and retains the requested endpoints. */
+  public record RouteResult(String fromId, String toId, Route route) {}
+
   public record Leg(long edgeId, String roadId, String fromId, String toId, double distance) {}
   public record Route(String fromId, String toId, double distance, List<String> cityIds, List<Leg> legs) {
     public Route {

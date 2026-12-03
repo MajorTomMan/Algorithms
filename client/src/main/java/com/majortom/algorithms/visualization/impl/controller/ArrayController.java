@@ -10,6 +10,8 @@ import com.majortom.algorithms.visualization.render.fx.FxDispatch;
 import com.majortom.algorithms.structure.array.Array;
 import com.majortom.algorithms.utils.EffectUtils;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.impl.visualizer.ArrayVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.ArrayPresenter;
 import com.majortom.algorithms.visualization.international.I18N;
@@ -489,9 +491,9 @@ public final class ArrayController extends BaseModuleController<ArrayViewState>
     }
 
     @Override
-    public void handleAlgorithmStart() {
-        if (!ensureReplayableValue(runtimeValueType)) return;
-        if (isRunning()) return;
+    protected AlgorithmRunRequest<ArrayViewState> prepareAlgorithmRun() {
+        if (!ensureReplayableValue(runtimeValueType)) return null;
+        if (isRunning()) return null;
         StructureSnapshot<SequenceSnapshot<Object>> inputSnapshot;
         if (algorithmInputSnapshot == null) {
             inputSnapshot = captureStructureSnapshot();
@@ -499,17 +501,18 @@ public final class ArrayController extends BaseModuleController<ArrayViewState>
             inputSnapshot = algorithmInputSnapshot;
         }
         List<Object> values = inputSnapshot.state().values();
-        if (values.isEmpty()) return;
+        if (values.isEmpty()) return null;
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
-            return;
+            return null;
         }
         var descriptor = algorithm(algorithmId, AlgorithmTypeSignature.of(runtimeValueType));
         Array<Object> runtimeArray = new Array<>(values);
-        startAlgorithm(algorithmId, values, () -> {
-            descriptor.invoke(runtimeArray);
-            return sourceValues(runtimeArray);
-        }, () -> new ArrayEventReducer(values));
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), values, null),
+                () -> runtimeArray,
+                () -> new ArrayEventReducer(values),
+                ignored -> sourceValues(runtimeArray));
     }
 
     @Override

@@ -16,10 +16,13 @@ import com.majortom.algorithms.algorithm.maze.MazeModel;
 import com.majortom.algorithms.algorithm.maze.MazeRole;
 import com.majortom.algorithms.utils.EffectUtils;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.impl.visualizer.MazeVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.MazePresenter;
 import com.majortom.algorithms.visualization.international.I18N;
 import com.majortom.algorithms.visualization.module.AlgorithmSelectionSupport;
+import com.majortom.algorithms.visualization.structure.AlgorithmInputSource;
 import com.majortom.algorithms.visualization.structure.StructureSnapshotSupport;
 import com.majortom.algorithms.visualization.structure.SnapshotAlgorithmInputSupport;
 import com.majortom.algorithms.visualization.runtime.maze.MazeEventReducer;
@@ -57,6 +60,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
     private GridPoint algorithmSelectedCell;
     private Consumer<CellSelection> selectionListener = ignored -> { };
     private Consumer<String> algorithmSelectionListener = ignored -> { };
+    private Runnable algorithmInputSourceListener = () -> { };
     private AlgorithmSelectorBinder generatorBinder;
     private AlgorithmSelectorBinder pathfinderBinder;
 
@@ -96,12 +100,14 @@ public final class MazeController extends BaseModuleController<MazeViewState>
     }
 
     @Override
-    public void handleAlgorithmStart() {
-        if (selectedOperation == Operation.SOLVE) {
-            handleSolve();
-            return;
+    protected AlgorithmRunRequest<MazeViewState> prepareAlgorithmRun() {
+        if (isRunning()) {
+            return null;
         }
-        handleGenerate();
+        if (selectedOperation == Operation.SOLVE) {
+            return prepareSolveRun();
+        }
+        return prepareGenerateRun();
     }
 
     @Override
@@ -115,6 +121,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
                 selectedOperation = Operation.GENERATE;
                 updateControlState();
                 notifyAlgorithmSelection();
+                notifyAlgorithmInputSourceChanged();
             }
             return selected;
         }
@@ -124,6 +131,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
                 selectedOperation = Operation.SOLVE;
                 updateControlState();
                 notifyAlgorithmSelection();
+                notifyAlgorithmInputSourceChanged();
             }
             return selected;
         }
@@ -167,12 +175,9 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         solving = false;
         selectedOperation = Operation.GENERATE;
         algorithmResultSnapshot = null;
-        String id = selectedId(generatorSelector, generators);
-        Maze input = new Maze(new MazeDimensions(size, size), MazeEndpointPolicy.random());
-        var descriptor = AlgorithmCatalog.descriptor(moduleId(), AlgorithmTypeSignature.of(Boolean.class), id);
-        MazeEndpoints endpoints = input.generationEndpoints();
-        startAlgorithm(id, selectedAlgorithmSnapshot(), () -> descriptor.invoke(input),
-                () -> new MazeEventReducer(size, size, endpoints));
+        notifyAlgorithmInputSourceChanged();
+        updateControlState();
+        handleAlgorithmStart();
     }
 
     @FXML
@@ -184,11 +189,53 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         }
         solving = true;
         selectedOperation = Operation.SOLVE;
+        notifyAlgorithmInputSourceChanged();
+        updateControlState();
+        handleAlgorithmStart();
+    }
+
+    private AlgorithmRunRequest<MazeViewState> prepareGenerateRun() {
+        if (generators.isEmpty()) {
+            return null;
+        }
+        solving = false;
+        algorithmResultSnapshot = null;
+        String id = selectedId(generatorSelector, generators);
+        MazeDimensions dimensions = new MazeDimensions(size, size);
+        Maze input = new Maze(dimensions, MazeEndpointPolicy.random());
+        MazeEndpoints endpoints = input.generationEndpoints();
+        MazeGenerationInput runInput = new MazeGenerationInput(dimensions, endpoints);
+        var descriptor = AlgorithmCatalog.descriptor(
+                moduleId(), AlgorithmTypeSignature.of(Boolean.class), id);
+        MazeDimensions capturedDimensions = dimensions;
+        return new AlgorithmRunRequest<>(
+                descriptor,
+                new AlgorithmInput(AlgorithmInputSource.PRESET, runInput, null),
+                () -> input,
+                () -> new MazeEventReducer(
+                        capturedDimensions.rows(), capturedDimensions.columns(), endpoints));
+    }
+
+    private AlgorithmRunRequest<MazeViewState> prepareSolveRun() {
+        if (arrayPathfinders.isEmpty()) {
+            return null;
+        }
+        MazeSnapshot inputSnapshot = selectedAlgorithmSnapshot();
+        GridMaze inputMaze = gridMaze(inputSnapshot);
+        if (inputMaze == null) {
+            return null;
+        }
+        solving = true;
         String id = selectedId(pathfinderSelector, arrayPathfinders);
-        Maze input = new Maze(inputMaze);
-        var descriptor = AlgorithmCatalog.descriptor(moduleId(), AlgorithmTypeSignature.of(Boolean.class), id);
-        startAlgorithm(id, selectedSnapshot, () -> descriptor.invoke(input),
-                () -> new MazeEventReducer(selectedSnapshot));
+        var descriptor = AlgorithmCatalog.descriptor(
+                moduleId(), AlgorithmTypeSignature.of(Boolean.class), id);
+        MazeSnapshot capturedSnapshot = inputSnapshot;
+        GridMaze capturedMaze = inputMaze;
+        return new AlgorithmRunRequest<>(
+                descriptor,
+                new AlgorithmInput(algorithmInputSource(), capturedSnapshot, null),
+                () -> new Maze(capturedMaze),
+                () -> new MazeEventReducer(capturedSnapshot));
     }
 
     @FXML
@@ -200,6 +247,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         applyStructureState(result, false);
         algorithmInputSnapshot = null;
         algorithmResultSnapshot = null;
+        notifyAlgorithmInputSourceChanged();
         updateControlState();
         refreshStatsDisplay();
         logI18n("message.maze.result_applied");
@@ -214,6 +262,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         algorithmResultSnapshot = null;
         solving = false;
         selectedOperation = Operation.GENERATE;
+        notifyAlgorithmInputSourceChanged();
         clearCellSelection();
         renderEmpty();
         updateControlState();
@@ -228,19 +277,21 @@ public final class MazeController extends BaseModuleController<MazeViewState>
     }
 
     @Override
-    protected void onAlgorithmFinished(ExecutionResult result) {
-        super.onAlgorithmFinished(result);
+    protected void onAlgorithmFinished(AlgorithmInput input, ExecutionResult result) {
+        super.onAlgorithmFinished(input, result);
         Object output = result.output().orElse(null);
         if (output instanceof GridMaze generated) {
             algorithmResultSnapshot = snapshot(generated);
             if (!arrayPathfinders.isEmpty()) {
                 selectedOperation = Operation.SOLVE;
             }
+            notifyAlgorithmInputSourceChanged();
             renderViewState(completedViewState(algorithmResultSnapshot, java.util.Set.of()));
         } else if (output instanceof List<?> pathValues) {
             List<GridPoint> path = pathValues.stream().map(GridPoint.class::cast).toList();
-            MazeSnapshot input = selectedAlgorithmSnapshot();
-            renderViewState(completedViewState(input, new java.util.LinkedHashSet<>(path)));
+            MazeSnapshot inputSnapshot = input.data() instanceof MazeSnapshot snapshot
+                    ? snapshot : selectedAlgorithmSnapshot();
+            renderViewState(completedViewState(inputSnapshot, new java.util.LinkedHashSet<>(path)));
         }
         updateControlState();
         algorithmLogI18n("message.execution.finished");
@@ -277,6 +328,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         clearCellSelection();
         renderEmpty();
         updateControlState();
+        notifyAlgorithmInputSourceChanged();
     }
 
     private void renderEmpty() {
@@ -297,6 +349,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         algorithmResultSnapshot = null;
         applyStructureState(snapshot.state(), true);
         refreshStatsDisplay();
+        notifyAlgorithmInputSourceChanged();
     }
 
     @Override
@@ -308,6 +361,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         algorithmInputSnapshot = snapshot;
         invalidateExecutionForInputChange();
         updateControlState();
+        notifyAlgorithmInputSourceChanged();
     }
 
     @Override
@@ -316,6 +370,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         algorithmInputSnapshot = null;
         invalidateExecutionForInputChange();
         updateControlState();
+        notifyAlgorithmInputSourceChanged();
     }
 
     @Override
@@ -325,6 +380,20 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         } else {
             return algorithmInputSnapshot.id();
         }
+    }
+
+    @Override
+    public AlgorithmInputSource algorithmInputSource() {
+        if (selectedOperation == Operation.GENERATE || algorithmResultSnapshot != null) {
+            return AlgorithmInputSource.PRESET;
+        }
+        return SnapshotAlgorithmInputSupport.super.algorithmInputSource();
+    }
+
+    @Override
+    public void setAlgorithmInputSourceListener(Runnable listener) {
+        algorithmInputSourceListener = listener == null ? () -> { } : listener;
+        notifyAlgorithmInputSourceChanged();
     }
 
     @Override
@@ -485,6 +554,10 @@ public final class MazeController extends BaseModuleController<MazeViewState>
     public record CellSelection(int row, int column, String state) {
     }
 
+    /** Frozen dimensions and resolved endpoints for a generation run. */
+    public record MazeGenerationInput(MazeDimensions dimensions, MazeEndpoints endpoints) {
+    }
+
     @Override
     protected void setupI18n() {
         if (generatorTitleLabel != null) generatorTitleLabel.textProperty().bind(I18N.createStringBinding("label.maze.generator"));
@@ -515,18 +588,21 @@ public final class MazeController extends BaseModuleController<MazeViewState>
             selectedOperation = Operation.GENERATE;
             updateControlState();
             notifyAlgorithmSelection();
+            notifyAlgorithmInputSourceChanged();
         });
         pathfinderBinder = new AlgorithmSelectorBinder(pathfinderSelector, () -> arrayPathfinders, id -> {
             if (id == null || isRunning()) return;
             selectedOperation = Operation.SOLVE;
             updateControlState();
             notifyAlgorithmSelection();
+            notifyAlgorithmInputSourceChanged();
         });
         generatorSelector.showingProperty().addListener((observable, oldValue, showing) -> {
             if (showing && !isRunning()) {
                 selectedOperation = Operation.GENERATE;
                 updateControlState();
                 notifyAlgorithmSelection();
+                notifyAlgorithmInputSourceChanged();
             }
         });
         pathfinderSelector.showingProperty().addListener((observable, oldValue, showing) -> {
@@ -534,6 +610,7 @@ public final class MazeController extends BaseModuleController<MazeViewState>
                 selectedOperation = Operation.SOLVE;
                 updateControlState();
                 notifyAlgorithmSelection();
+                notifyAlgorithmInputSourceChanged();
             }
         });
         FxDispatch.defer(this::selectFirstAlgorithms);
@@ -544,10 +621,15 @@ public final class MazeController extends BaseModuleController<MazeViewState>
         pathfinderBinder.refresh();
         selectedOperation = Operation.GENERATE;
         notifyAlgorithmSelection();
+        notifyAlgorithmInputSourceChanged();
     }
 
     private void notifyAlgorithmSelection() {
         algorithmSelectionListener.accept(selectedAlgorithmId());
+    }
+
+    private void notifyAlgorithmInputSourceChanged() {
+        algorithmInputSourceListener.run();
     }
 
     private String selectedId(ComboBox<String> comboBox, List<String> ids) {

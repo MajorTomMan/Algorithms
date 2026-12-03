@@ -11,6 +11,8 @@ import com.majortom.algorithms.core.snapshot.StringSnapshot;
 import com.majortom.algorithms.core.snapshot.StructureSnapshot;
 import com.majortom.algorithms.structure.string.StringStructure;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.structure.StructureCatalog;
 import com.majortom.algorithms.visualization.impl.visualizer.StringVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.StringPresenter;
@@ -212,14 +214,13 @@ public final class StringController extends BaseModuleController<StringViewState
     }
 
     @Override
-    @FXML
-    public void handleAlgorithmStart() {
+    protected AlgorithmRunRequest<StringViewState> prepareAlgorithmRun() {
         if (isRunning()) {
-            return;
+            return null;
         }
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
-            return;
+            return null;
         }
         StructureSnapshot<StringSnapshot> inputSnapshot = algorithmInputSnapshot == null
                 ? captureStructureSnapshot()
@@ -229,10 +230,9 @@ public final class StringController extends BaseModuleController<StringViewState
         var descriptor = algorithm(algorithmId, AlgorithmTypeSignature.of(java.lang.String.class));
         stringVisualizer().clearAlgorithmPattern();
         requestPresentationRender();
-        startAlgorithm(
-                algorithmId,
-                target,
-                () -> descriptor.invoke(input),
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), target, null),
+                () -> input,
                 () -> new StringEventReducer(target));
     }
 

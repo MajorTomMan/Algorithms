@@ -14,7 +14,8 @@ import java.lang.annotation.Target;
  * 初始化失败时不会进入算法入口。没有此注解的算法按旧流程直接执行。
  *
  * <p><b>签名约束：</b>一个算法最多声明一个初始化方法；它必须为 public、
- * 非 static、返回 void，且参数（包含泛型）与 {@link AlgorithmEntry} 完全一致。
+ * 非 static、返回 void，且只接收结构参数。该结构参数（包含泛型）必须与
+ * {@link AlgorithmEntry} 的第一个参数一致；入口可选的 record 选项参数不属于初始化阶段。
  * 相关规则在发现/注册阶段校验，而非运行到一半才发现类型错误。
  *
  * <p><b>事件与线程：</b>初始化由算法描述符在同一次执行上下文中调用，

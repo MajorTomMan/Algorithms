@@ -82,8 +82,8 @@
 ```
 
 - `@Algorithm(id=..., types=..., structure=...)` 的 ID 是稳定键；`name` 是文字，不参与类型匹配。
-- `@AlgorithmEntry` 必须唯一；`@AlgorithmInitialize` 至多一个，且 public、非 static、返回 void，与 entry 接收同一个泛型结构类型。
-- `AlgorithmDescriptor.invoke(structure)` **每次新建**算法实例，先初始化再执行；直接调用算法方法不会触发注解生命周期。
+- `@AlgorithmEntry` 必须唯一，首参数是结构接口，可以声明第二个参数，用 Java record 表示本次运行的选项。`@AlgorithmInitialize` 至多一个，且 public、非 static、返回 void，只接收入口声明的泛型结构类型。
+- `AlgorithmDescriptor.invoke(structure, options)` 每次新建算法实例，先初始化再执行。单参数算法也可继续调用 `invoke(structure)`。
 - 图算法对当前顶点 `City.class` 做精确类型匹配；`Object.class` 通用算法只作后备，同名精确算法覆盖它。
 - `@ValueType(name="城市", value=GraphStructure.class, immutable=true)` 允许客户端按注解发现 City、显示“城市”，并限制它仅适用于图能力接口。
 - `ValueAdapters` 当前只自动扫描 `com.majortom.algorithms.algorithm` 包下已编译的带 `@ValueType` 的具体实体；实体放在包外或未参与客户端 classpath 时不会自动出现。内置类型仍用显式适配器。
@@ -99,11 +99,13 @@
 
 ## 4. 算法执行链：从点击按钮到真实计算
 
+`WorkbenchViewBindings` 集中声明主界面的 FXML 控件。主控制器协调模块挂载、类型选择和快照操作，运行会话的回放位置由 `ControllerPlaybackSession` 维护，结构编辑事件由独立的结构历史组件记录。
+
 ```text
-MainController / GraphController.handleAlgorithmStart()
-  │ 选定算法 + 捕获输入 GraphSnapshot
+BaseController.handleAlgorithmStart()
+  │ 模块生成 AlgorithmRunRequest：算法、有效输入、参数及初始回放状态
   ▼
-Graph.fromSnapshot(...)                 # 隔离算法副本
+恢复独立的工作结构
   ▼
 BaseController.startAlgorithm(...)
   ▼
@@ -113,7 +115,7 @@ LocalClientExecutionService / LocalAlgorithmExecution
 ExecutionRuntime.execute(...)
   │ RunStarted; 绑定 ThreadLocal 事件上下文
   ▼
-AlgorithmDescriptor.invoke(graph)
+AlgorithmDescriptor.invoke(structure, options)
   ├─ new 算法实例
   ├─ @AlgorithmInitialize (可选；本次运行)
   └─ @AlgorithmEntry
@@ -130,7 +132,7 @@ AlgorithmDescriptor.invoke(graph)
 
 ### 为何算法使用输入副本
 
-工作台编辑区中的图和算法运行中的图不是同一实例。图控制器先将当前或选定的 `GraphSnapshot` 转成独立的 `Graph`，再交给描述符执行。这样用户可以回放算法、失败后查看历史，而不会悄悄改写原始编辑数据。
+以图模块为例，运行请求先捕获选定来源的 `GraphSnapshot`，工作台在会话启动前恢复独立的 `Graph`，再交给描述符执行。历史比较以捕获的数据和运行参数计算输入指纹，导出同时记录输入来源。Reducer 的初始视图可以独立于计算输入，例如 Kruskal 在完整图上计算，从仅有顶点的画面开始回放。
 
 带 `@AlgorithmInitialize` 的算法允许从空图运行；初始化阶段通过 `Graph.initialize(snapshot)` 发出 `GraphStructureEvent.Reset`，后续可视化通过 reducer 在该事件发生时整体更新图。**注意方向必须一致**：`Graph` 的有向/无向属性在构造时固定，`initialize` 拒绝不匹配的方向。
 
@@ -226,12 +228,12 @@ Graph.from(...) ─► GraphSnapshot ─► Graph.initialize(...) / Reset
 ```
 
 - `City.id` 是业务 ID；顶点 `Vertex.id()` 是另一套结构生成 long ID。
-- `Road.from`、`Road.to` 目前声明为 **City 类型**。因此直接 `load(..., List<Road>)` 时，roads.json 必须存嵌套 City 对象；当前 demo 的 roads.json 正是这种格式。
+- `Road.from`、`Road.to` 目前声明为 **City 类型**。因此直接 `load(..., List<Road>)` 时，roads.json 必须存嵌套 City 对象。
 - 如果未来把 roads.json 改成 `"from": "sz"`，必须显式解决字符串到 City 的业务引用，或调整数据模型/映射策略。**通用 JSON loader 不应偷偷猜测跨文件关联。**
 - `GraphObjectMapper` 同一引用优先按实例匹配，不同实例按运行时类加 `@ValueId` 匹配；有向双向道路映射为两条独立边 ID。
 - `Graph.initialize` 先在临时图重建并校验、再替换内部状态并发出一次 Reset，不应该为了做初始化在 UI 里手工逐顶点调用新增事件。
 
-**当前实现状态：** `ShortestPath` 类已注册为“最短路径”，并带 `@AlgorithmInitialize` 读取路网；但它的 `@AlgorithmEntry execute` 目前仍是空方法，**尚无最短路径计算逻辑**。注册成功不等于算法已经实现。
+`GraphController` 准备路网预设或工作台图快照，然后将 `RouteOptions` 中的城市 ID 与工作图交给 `ShortestPath`。Dijkstra 返回结构化的路线及各段距离，图模块使用该结果生成摘要，回放根据事件中的实际边 ID 高亮路线。
 
 ## 8. 遥测、日志和运行历史
 
@@ -241,6 +243,8 @@ Graph.from(...) ─► GraphSnapshot ─► Graph.initialize(...) / Reset
 - `TelemetryStore` 保存终态 Profile，设有单范围与全局数量上限；JavaFX 只展示不可变结果。
 - `ExecutionAnchorRecorder` 用 `System.nanoTime` 记录真实事实发生时刻，和 RenderClock 动画调度耗时不同。
 - 事件导出、日志、回放应该引用同一个 runId/sequence，不能用 FX 帧数替代真实事件数量。
+- 执行导出版本 5 记录 `input.source`、`input.data` 和可选的 `input.parameters`。最短路径的 `result.output` 包含查询起终点和 `route`，不可达时 `route` 为 `null`。
+- 统计页的「对比」把当前运行和选定的历史运行并排显示。候选要求模块、运行值类型、输入数据和参数一致，当前结构与快照等来源标签可以不同。
 
 ## 9. 修改某层会影响哪里
 
@@ -260,8 +264,8 @@ Graph.from(...) ─► GraphSnapshot ─► Graph.initialize(...) / Reset
 
 ### 新增算法
 
-在 `algorithms` 中实现 `@Algorithm` 类；保留一个 `@AlgorithmEntry`。
-只有确实需要每次执行前读取数据或初始化结构，才加 `@AlgorithmInitialize`。
+在 `algorithms` 中实现 `@Algorithm` 类并定义一个 `@AlgorithmEntry`。模块通过运行请求提供有效输入。如果算法需要额外参数，可以在入口上声明一个选项 record。
+需要在会话内初始化结构并记录初始化事件时，可使用 `@AlgorithmInitialize`。
 算法调用结构接口，并用 AlgorithmEvent 发布可观察的事实，不直接编写 JavaFX 动画。
 客户端依靠结构与 Class 类型自动选择算法。
 
@@ -286,7 +290,7 @@ Graph.from(...) ─► GraphSnapshot ─► Graph.initialize(...) / Reset
 - **复杂实现处行内注释** 解释“为什么这样做”和必须保持的不变量，而不是逐行翻译 Java 语法。
 - **跨层引用** 写真实类名和方法名，并指出上游/下游影响。避免“线程安全”“原子操作”等无法由实现保证的空泛声称。
 - **状态与线程** 必须标注事实真值、回放投影、UI 所有权、worker/FX 边界、关闭后行为。
-- **不要在注释中承诺尚未实现的功能**；例如当前 ShortestPath 仍是执行入口占位。
+- 注释描述当前可运行的行为。
 - 修改运行逻辑后应同步更新直接关联的注释和本文档，防止文档与代码长期漂移。
 
 ## 12. 构建与仓库约束

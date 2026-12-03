@@ -22,7 +22,7 @@ import java.util.OptionalLong;
 
 /** Converts a client record to a JSON-safe, versioned export payload. */
 public final class ExecutionExportCodec {
-  private static final int EXPORT_SCHEMA_VERSION = 4;
+  private static final int EXPORT_SCHEMA_VERSION = 5;
   private final ObjectMapper mapper;
 
   public ExecutionExportCodec(ObjectMapper mapper) {
@@ -45,6 +45,7 @@ public final class ExecutionExportCodec {
     payload.put("moduleId", record.moduleId());
     payload.put("operationId", record.operationId());
     payload.put("inputFingerprint", record.inputFingerprint());
+    payload.put("input", encodeInput(record.input()));
     payload.put("result", encodeResult(record.result()));
     payload.put("eventStatistics", encodeStatistics(record.recording().statistics()));
     payload.put("visualFrameCount", record.visualFrameCount());
@@ -52,6 +53,16 @@ public final class ExecutionExportCodec {
     payload.put("events", encodeEvents(record.recording().events()));
     payload.put("executionAnchors", encodeExecutionAnchors(record.executionAnchors().anchors()));
     return Map.copyOf(payload);
+  }
+
+  private Map<String, Object> encodeInput(AlgorithmInput input) {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("source", input.source().name());
+    payload.put("data", encodeValue(input.data()));
+    if (input.parameters() != null) {
+      payload.put("parameters", encodeValue(input.parameters()));
+    }
+    return payload;
   }
 
   private Map<String, Object> encodeResult(ExecutionResult result) {

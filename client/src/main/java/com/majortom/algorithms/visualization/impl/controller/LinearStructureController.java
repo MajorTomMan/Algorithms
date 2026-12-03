@@ -10,6 +10,8 @@ import com.majortom.algorithms.structure.linked.QueueStructure;
 import com.majortom.algorithms.structure.linked.StackStructure;
 import com.majortom.algorithms.visualization.BaseVisualizer;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.impl.visualizer.QueueVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.StackVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.LinearPresenter;
@@ -349,13 +351,13 @@ public final class LinearStructureController extends BaseModuleController<Linear
     }
 
     @Override
-    public void handleAlgorithmStart() {
+    protected AlgorithmRunRequest<LinearStructureViewState> prepareAlgorithmRun() {
         if (!ensureReplayableValue(runtimeValueType))
-            return;
+            return null;
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
             algorithmLogI18n("message.linear.no_algorithm");
-            return;
+            return null;
         }
         List<Object> inputValues = algorithmInputSnapshot == null
                 ? values()
@@ -365,10 +367,10 @@ public final class LinearStructureController extends BaseModuleController<Linear
         var descriptor = AlgorithmCatalog.descriptor(
                 moduleId, AlgorithmTypeSignature.of(runtimeValueType), algorithmId);
         Object algorithmInput = kind == Kind.STACK ? (StackStructure<Object>) input : (QueueStructure<Object>) input;
-        startAlgorithm(algorithmId, inputValues, () -> {
-            descriptor.invoke(algorithmInput);
-            return null;
-        }, () -> new LinearStructureEventReducer(moduleId, inputValues));
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), inputValues, null),
+                () -> algorithmInput,
+                () -> new LinearStructureEventReducer(moduleId, inputValues));
     }
 
     @Override

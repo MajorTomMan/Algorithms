@@ -6,7 +6,6 @@ import com.majortom.algorithms.core.registry.AlgorithmTypeSignature;
 import com.majortom.algorithms.structure.tree.TreeStructure;
 import com.majortom.algorithms.visualization.render.runtime.RenderContext;
 import com.majortom.algorithms.visualization.render.fx.FxDispatch;
-
 import com.majortom.algorithms.core.registry.AlgorithmDescriptor;
 import com.majortom.algorithms.core.snapshot.BinaryTreeSnapshot;
 import com.majortom.algorithms.core.snapshot.GeneralTreeSnapshot;
@@ -18,6 +17,8 @@ import com.majortom.algorithms.structure.tree.GeneralTreeNode;
 import com.majortom.algorithms.structure.tree.Tree;
 import com.majortom.algorithms.utils.EffectUtils;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.structure.StructureCatalog;
 import com.majortom.algorithms.visualization.impl.visualizer.TreeVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.TreePresenter;
@@ -45,7 +46,6 @@ import static com.majortom.algorithms.visualization.impl.controller.TreeSnapshot
 import static com.majortom.algorithms.visualization.impl.controller.TreeNodeQueries.*;
 import static com.majortom.algorithms.visualization.impl.controller.TreeInputFactory.*;
 import java.net.URL;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import java.util.ResourceBundle;
@@ -61,12 +61,9 @@ public final class TreeController extends BaseModuleController<TreeViewState>
     private TreeVariant activeVariant = TreeVariant.GENERAL;
     private List<String> algorithmIds = List.of();
     private StructureSnapshot<TreeSnapshotState<Object>> algorithmInputSnapshot;
-    private Consumer<NodeSelection> selectionListener = ignored -> { };
     private Consumer<String> algorithmSelectionListener = ignored -> { };
     private AlgorithmSelectorBinder algorithmBinder;
-    private boolean structureSelectionEnabled = true;
-    private Long selectedNodeId;
-    private Long algorithmSelectedNodeId;
+    private final TreeSelectionSupport selectionSupport;
     private Class<?> runtimeValueType = Integer.class;
     private ValueAdapter<Object> valueAdapter = ValueAdapters.requireObjectAdapter(Integer.class);
 
@@ -90,9 +87,60 @@ public final class TreeController extends BaseModuleController<TreeViewState>
         Tree<Object> resolvedGeneralTree = (Tree<Object>) structure(StructureIds.TREE, Tree.class);
         generalTree = resolvedGeneralTree;
         avlTree = structure(StructureIds.AVL_TREE, AVLTree.class);
+        selectionSupport = new TreeSelectionSupport(new TreeSelectionSupport.Host() {
+            @Override
+            public TreeVariant activeVariant() {
+                return TreeController.this.activeVariant;
+            }
+
+            @Override
+            public Tree<Object> generalTree() {
+                return TreeController.this.generalTree;
+            }
+
+            @Override
+            public AVLTree avlTree() {
+                return TreeController.this.avlTree;
+            }
+
+            @Override
+            public TreeVisualizer visualizer() {
+                return TreeController.this.treeVisualizer();
+            }
+
+            @Override
+            public TextField valueField() {
+                return TreeController.this.valueField;
+            }
+
+            @Override
+            public ValueAdapter<Object> valueAdapter() {
+                return TreeController.this.valueAdapter;
+            }
+
+            @Override
+            public TreeViewState latestViewState() {
+                return TreeController.this.latestViewState();
+            }
+
+            @Override
+            public void requestPresentationRender() {
+                TreeController.this.requestPresentationRender();
+            }
+
+            @Override
+            public void refreshOperationAvailability() {
+                TreeController.this.refreshOperationAvailability();
+            }
+
+            @Override
+            public void logI18n(String key, Object... arguments) {
+                TreeController.this.logI18n(key, arguments);
+            }
+        });
         initializeSampleGeneralTree();
         initializeSampleAvlTree();
-        treeVisualizer().setSelectionListener(this::handleVisualSelection);
+        treeVisualizer().setSelectionListener(selectionSupport::handleVisualSelection);
         refreshAlgorithmIds();
         renderStructureState(currentStructureState());
     }
@@ -109,128 +157,22 @@ public final class TreeController extends BaseModuleController<TreeViewState>
     public record NodeSelection(long id, VisualValue value, Long parentId, int childCount, int depth) {
     }
 
-    private enum TreeVariant {
+    enum TreeVariant {
         GENERAL,
         AVL
     }
 
     public void setSelectionListener(Consumer<NodeSelection> listener) {
-        if (listener == null) {
-            selectionListener = ignored -> { };
-        } else {
-            selectionListener = listener;
-        }
+        selectionSupport.setSelectionListener(listener);
     }
 
     public void setStructureSelectionEnabled(boolean enabled) {
-        if (structureSelectionEnabled != enabled) {
-            clearNodeSelection();
-        }
-        structureSelectionEnabled = enabled;
-    }
-
-    private void handleVisualSelection(long nodeId) {
-        requestPresentationRender();
-        if (!structureSelectionEnabled) {
-            handleAlgorithmSelection(nodeId);
-            return;
-        }
-        if (activeVariant == TreeVariant.GENERAL) {
-            handleGeneralSelection(nodeId);
-        } else {
-            handleAvlSelection(nodeId);
-        }
-    }
-
-    private void handleAlgorithmSelection(long nodeId) {
-        TreeViewState state = latestViewState();
-        if (state == null) {
-            return;
-        }
-        algorithmSelectedNodeId = nodeId;
-        if (!publishAlgorithmSelection(state, nodeId)) {
-            clearNodeSelection();
-        }
-    }
-
-    private boolean publishAlgorithmSelection(TreeViewState state, long nodeId) {
-        TreeViewState.Node node = state.nodes().get(nodeId);
-        if (node == null) {
-            return false;
-        }
-        Long parentId = presentationParentId(state, nodeId);
-        int depth = presentationDepth(state, nodeId);
-        selectionListener.accept(new NodeSelection(
-                nodeId,
-                node.value(),
-                parentId,
-                state.childrenOf(node).size(),
-                depth));
-        return true;
+        selectionSupport.setStructureSelectionEnabled(enabled);
     }
 
     @Override
     protected void onPresentationStateChanged(TreeViewState state) {
-        if (structureSelectionEnabled || algorithmSelectedNodeId == null) {
-            return;
-        }
-        long nodeId = algorithmSelectedNodeId;
-        if (!treeVisualizer().showSelection(nodeId) || !publishAlgorithmSelection(state, nodeId)) {
-            clearNodeSelection();
-        } else {
-            requestPresentationRender();
-        }
-    }
-
-    private void handleGeneralSelection(long nodeId) {
-        GeneralTreeNode<Object> node = generalTree.findById(nodeId);
-        if (node == null) {
-            clearNodeSelection();
-            return;
-        }
-        selectedNodeId = nodeId;
-        valueField.setText(valueAdapter.format(node.getValue()));
-        GeneralTreeNode<Object> parent = generalParentOf(generalTree.root(), node);
-        Long parentId = null;
-        if (parent != null) {
-            parentId = parent.getId();
-        }
-        selectionListener.accept(new NodeSelection(
-                nodeId,
-                VisualValue.compact(node.getValue()),
-                parentId,
-                node.getChildren().size(),
-                generalDepthOf(generalTree.root(), node, 0)));
-        refreshOperationAvailability();
-    }
-
-    private void handleAvlSelection(long nodeId) {
-        AVLTreeNode<Object> node = avlNodeById(avlRoot(), nodeId);
-        if (node == null) {
-            clearNodeSelection();
-            return;
-        }
-        selectedNodeId = nodeId;
-        valueField.setText(valueAdapter.format(node.getValue()));
-        AVLTreeNode<Object> parent = avlParentOf(avlRoot(), node);
-        Long parentId = null;
-        if (parent != null) {
-            parentId = parent.getId();
-        }
-        int childCount = 0;
-        if (node.getLeft() != null) {
-            childCount++;
-        }
-        if (node.getRight() != null) {
-            childCount++;
-        }
-        selectionListener.accept(new NodeSelection(
-                nodeId,
-                VisualValue.compact(node.getValue()),
-                parentId,
-                childCount,
-                avlDepthOf(avlRoot(), node, 0)));
-        refreshOperationAvailability();
+        selectionSupport.onPresentationStateChanged(state);
     }
 
     @FXML
@@ -311,11 +253,11 @@ public final class TreeController extends BaseModuleController<TreeViewState>
             if (node == null) {
                 return;
             }
-            List<Long> previousOrder = generalNodeOrder(generalTree.root());
+            List<Long> previousOrder = selectionSupport.generalNodeOrder(generalTree.root());
             int removedIndex = previousOrder.indexOf(node.getId());
             if (executeStructureOperation("remove", () -> generalTree.remove(node))) {
                 refreshStructureView();
-                selectTreeAfterRemoval(previousOrder, removedIndex);
+                selectionSupport.selectTreeAfterRemoval(previousOrder, removedIndex);
             }
             return;
         }
@@ -323,79 +265,13 @@ public final class TreeController extends BaseModuleController<TreeViewState>
         if (node == null) {
             return;
         }
-        List<Long> previousOrder = avlNodeOrder(avlRoot());
+        List<Long> previousOrder = selectionSupport.avlNodeOrder(avlRoot());
         int removedIndex = previousOrder.indexOf(node.getId());
         Object value = node.getValue();
         if (executeStructureOperation("remove", () -> avlRemove(value))) {
             refreshStructureView();
-            selectTreeAfterRemoval(previousOrder, removedIndex);
+            selectionSupport.selectTreeAfterRemoval(previousOrder, removedIndex);
         }
-    }
-
-    private void selectTreeAfterRemoval(List<Long> previousOrder, int removedIndex) {
-        if (previousOrder.isEmpty()) {
-            clearNodeSelection();
-            valueField.clear();
-            return;
-        }
-        int startIndex = removedIndex;
-        if (startIndex < 0) {
-            startIndex = 0;
-        }
-        for (int index = startIndex; index < previousOrder.size(); index++) {
-            long candidateId = previousOrder.get(index);
-            if (treeNodeExists(candidateId)) {
-                treeVisualizer().selectNode(candidateId);
-                return;
-            }
-        }
-        for (int index = startIndex - 1; index >= 0; index--) {
-            long candidateId = previousOrder.get(index);
-            if (treeNodeExists(candidateId)) {
-                treeVisualizer().selectNode(candidateId);
-                return;
-            }
-        }
-        clearNodeSelection();
-        valueField.clear();
-    }
-
-    private boolean treeNodeExists(long nodeId) {
-        if (activeVariant == TreeVariant.GENERAL) {
-            return generalTree.findById(nodeId) != null;
-        }
-        return avlNodeById(avlRoot(), nodeId) != null;
-    }
-
-    private List<Long> generalNodeOrder(GeneralTreeNode<Object> root) {
-        List<Long> order = new ArrayList<>();
-        appendGeneralNodeOrder(root, order);
-        return List.copyOf(order);
-    }
-
-    private void appendGeneralNodeOrder(GeneralTreeNode<Object> node, List<Long> order) {
-        if (node == null) {
-            return;
-        }
-        order.add(node.getId());
-        for (GeneralTreeNode<Object> child : node.getChildren()) {
-            appendGeneralNodeOrder(child, order);
-        }
-    }
-
-    private List<Long> avlNodeOrder(AVLTreeNode<Object> root) {
-        List<Long> order = new ArrayList<>();
-        appendAvlNodeOrder(root, order);
-        return List.copyOf(order);
-    }
-
-    private void appendAvlNodeOrder(AVLTreeNode<Object> node, List<Long> order) {
-        if (node == null) {
-            return;
-        }
-        appendAvlNodeOrder(left(node), order);
-        order.add(node.getId());
-        appendAvlNodeOrder(right(node), order);
     }
 
     @FXML
@@ -499,12 +375,12 @@ public final class TreeController extends BaseModuleController<TreeViewState>
     }
 
     @Override
-    public void handleAlgorithmStart() {
-        if (!ensureReplayableValue(runtimeValueType)) return;
+    protected AlgorithmRunRequest<TreeViewState> prepareAlgorithmRun() {
+        if (!ensureReplayableValue(runtimeValueType)) return null;
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
             algorithmLogI18n("message.tree.no_algorithm");
-            return;
+            return null;
         }
 
         TreeSnapshotState<Object> inputState = algorithmInputSnapshot == null
@@ -517,11 +393,10 @@ public final class TreeController extends BaseModuleController<TreeViewState>
         AlgorithmDescriptor descriptor = AlgorithmCatalog.compatibleDescriptor(
                 activeStructure, AlgorithmTypeSignature.of(runtimeValueType), algorithmId);
         Object input = algorithmTree(inputState);
-
-        startAlgorithm(algorithmId, inputState, () -> {
-            descriptor.invoke(input);
-            return null;
-        }, () -> new TreeEventReducer(initialState));
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), inputState, null),
+                () -> input,
+                () -> new TreeEventReducer(initialState));
     }
 
     private Object algorithmTree(TreeSnapshotState<Object> state) {
@@ -808,42 +683,16 @@ public final class TreeController extends BaseModuleController<TreeViewState>
         }
     }
 
-
     private GeneralTreeNode<Object> selectedGeneralNode() {
-        if (selectedNodeId == null) {
-            logI18n("message.tree.select_node");
-            return null;
-        }
-        GeneralTreeNode<Object> node = generalTree.findById(selectedNodeId);
-        if (node == null) {
-            clearNodeSelection();
-            logI18n("message.tree.select_node");
-            return null;
-        }
-        return node;
+        return selectionSupport.selectedGeneralNode();
     }
 
     private AVLTreeNode<Object> selectedAvlNode() {
-        if (selectedNodeId == null) {
-            logI18n("message.tree.select_node");
-            return null;
-        }
-        AVLTreeNode<Object> node = avlNodeById(avlRoot(), selectedNodeId);
-        if (node == null) {
-            clearNodeSelection();
-            logI18n("message.tree.select_node");
-            return null;
-        }
-        return node;
+        return selectionSupport.selectedAvlNode();
     }
 
     private void clearNodeSelection() {
-        selectedNodeId = null;
-        algorithmSelectedNodeId = null;
-        treeVisualizer().clearSelection();
-        requestPresentationRender();
-        selectionListener.accept(null);
-        refreshOperationAvailability();
+        selectionSupport.clearNodeSelection();
     }
 
     private void refreshVariantControls() {
@@ -901,15 +750,8 @@ public final class TreeController extends BaseModuleController<TreeViewState>
         }
     }
 
-
     private void refreshOperationAvailability() {
-        boolean hasSelection = selectedNodeId != null;
-        if (activeVariant == TreeVariant.GENERAL && hasSelection) {
-            hasSelection = generalTree.findById(selectedNodeId) != null;
-        }
-        if (activeVariant == TreeVariant.AVL && hasSelection) {
-            hasSelection = avlNodeById(avlRoot(), selectedNodeId) != null;
-        }
+        boolean hasSelection = selectionSupport.hasSelection();
         if (addRootBtn != null) {
             if (activeVariant == TreeVariant.GENERAL) {
                 addRootBtn.setDisable(generalTree.root() != null);
@@ -930,7 +772,6 @@ public final class TreeController extends BaseModuleController<TreeViewState>
             updateBtn.setDisable(!hasSelection || activeVariant != TreeVariant.GENERAL);
         }
     }
-
     private void setVisibleManaged(javafx.scene.Node node, boolean visible) {
         if (node == null) {
             return;
@@ -958,8 +799,9 @@ public final class TreeController extends BaseModuleController<TreeViewState>
     }
 
     @Override
-    protected void onAlgorithmFinished(com.majortom.algorithms.core.runtime.ExecutionResult result) {
-        super.onAlgorithmFinished(result);
+    protected void onAlgorithmFinished(AlgorithmInput input,
+            com.majortom.algorithms.core.runtime.ExecutionResult result) {
+        super.onAlgorithmFinished(input, result);
         algorithmLogI18n("message.execution.finished");
     }
 

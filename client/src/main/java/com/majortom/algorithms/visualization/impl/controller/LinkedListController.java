@@ -9,6 +9,8 @@ import com.majortom.algorithms.core.snapshot.StructureSnapshot;
 import com.majortom.algorithms.structure.linked.LinkedList;
 import com.majortom.algorithms.structure.linked.LinkedStructure;
 import com.majortom.algorithms.visualization.algorithm.AlgorithmCatalog;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
+import com.majortom.algorithms.visualization.execution.AlgorithmRunRequest;
 import com.majortom.algorithms.visualization.impl.visualizer.linked.LinkedListVisualizer;
 import com.majortom.algorithms.visualization.impl.visualizer.presenter.LinkedListPresenter;
 import com.majortom.algorithms.visualization.international.I18N;
@@ -349,13 +351,13 @@ public final class LinkedListController extends BaseModuleController<LinkedListV
     }
 
     @Override
-    public void handleAlgorithmStart() {
+    protected AlgorithmRunRequest<LinkedListViewState> prepareAlgorithmRun() {
         if (!ensureReplayableValue(runtimeValueType))
-            return;
+            return null;
         String algorithmId = selectedAlgorithmId();
         if (algorithmId == null) {
             algorithmLogI18n("message.linear.no_algorithm");
-            return;
+            return null;
         }
         List<Object> inputValues = algorithmInputSnapshot == null
                 ? values()
@@ -365,10 +367,10 @@ public final class LinkedListController extends BaseModuleController<LinkedListV
         LinkedListViewState initialState = LinkedListViewState.source(input.getHead());
         var descriptor = AlgorithmCatalog.compatibleDescriptor(
                 LinkedStructure.class, AlgorithmTypeSignature.of(runtimeValueType), algorithmId);
-        startAlgorithm(algorithmId, inputValues, () -> {
-            descriptor.invoke(input);
-            return null;
-        }, () -> new LinkedListEventReducer(initialState));
+        return new AlgorithmRunRequest<>(descriptor,
+                new AlgorithmInput(algorithmInputSource(), inputValues, null),
+                () -> input,
+                () -> new LinkedListEventReducer(initialState));
     }
 
     @Override

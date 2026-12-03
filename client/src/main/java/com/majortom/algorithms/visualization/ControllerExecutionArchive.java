@@ -3,6 +3,7 @@ package com.majortom.algorithms.visualization;
 import com.majortom.algorithms.core.domain.execution.RunCancelledEvent;
 import com.majortom.algorithms.core.domain.execution.RunCompletedEvent;
 import com.majortom.algorithms.core.domain.execution.RunFailedEvent;
+import com.majortom.algorithms.core.registry.AlgorithmTypeSignature;
 import com.majortom.algorithms.core.runtime.EventEnvelope;
 import com.majortom.algorithms.core.runtime.ExecutionAnchorTimeline;
 import com.majortom.algorithms.core.runtime.ExecutionRecording;
@@ -11,7 +12,7 @@ import com.majortom.algorithms.core.runtime.ExecutionResult;
 import com.majortom.algorithms.core.runtime.ExecutionStatistics;
 import com.majortom.algorithms.core.runtime.ExecutionSummary;
 import com.majortom.algorithms.core.runtime.ExecutionTiming;
-import com.majortom.algorithms.core.statistics.MetricKeys;
+import com.majortom.algorithms.visualization.execution.AlgorithmInput;
 import com.majortom.algorithms.visualization.execution.ClientExecutionRecord;
 import com.majortom.algorithms.visualization.execution.ExecutionExporter;
 import com.majortom.algorithms.visualization.execution.InputFingerprint;
@@ -20,12 +21,13 @@ import com.majortom.algorithms.visualization.international.I18N;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
 
-/** Creates validated execution records, manages history/export and formats record comparisons. */
+/** Creates validated execution records and manages history, export and comparison candidates. */
 final class ControllerExecutionArchive {
     private final RunHistoryService history;
     private final InputFingerprint fingerprint;
@@ -57,43 +59,30 @@ final class ControllerExecutionArchive {
         }
     }
 
-    void compare(ClientExecutionRecord record) {
-        if (record == null) {
-            log.accept("No execution data available for comparison.");
-            return;
+    /**
+     * Returns the current execution followed by older executions with the same input.
+     *
+     * <p>The history service owns candidate filtering; this boundary only adds the current
+     * record and freezes the order that the comparison UI presents.</p>
+     */
+    List<ClientExecutionRecord> comparisonRecords(ClientExecutionRecord current) {
+        if (current == null) {
+            return List.of();
         }
-        List<ClientExecutionRecord> candidates = history.comparableWith(record);
-        if (candidates.isEmpty()) {
-            log.accept("No comparable executions found for the same input.");
-            return;
-        }
-        log.accept("Comparison for input " + record.inputFingerprint() + ":");
-        log.accept(describeRecord(record));
-        for (ClientExecutionRecord candidate : candidates) {
-            log.accept(describeRecord(candidate));
-        }
-    }
-
-
-    private String describeRecord(ClientExecutionRecord record) {
-        ExecutionSummary summary = record.recording().summary();
-        ExecutionTiming timing = summary.timing();
-        return String.format(
-                "%s | event-span=%dms | total=%s | cpu=%s | memory=%s | events=%d | frames=%d | compares=%d",
-                record.operationId(), timing.eventSpan().toMillis(),
-                formatDuration(timing.totalDuration()),
-                formatNanos(summary.resources().cpuTimeNanos()),
-                formatBytes(summary.resources().peakMemoryBytes()),
-                record.recording().statistics().totalEventCount(),
-                record.visualFrameCount(),
-                record.recording().statistics().metric(MetricKeys.COMPARISONS));
+        List<ClientExecutionRecord> candidates = history.comparableWith(current);
+        java.util.ArrayList<ClientExecutionRecord> records =
+                new java.util.ArrayList<>(candidates.size() + 1);
+        records.add(current);
+        records.addAll(candidates);
+        return List.copyOf(records);
     }
 
 
     ClientExecutionRecord createRecord(
             String moduleId,
             String operationId,
-            Object input,
+            AlgorithmInput input,
+            AlgorithmTypeSignature inputTypes,
             ExecutionResult result,
             Throwable error,
             ExecutionSummary summary,
@@ -137,8 +126,13 @@ final class ControllerExecutionArchive {
                             message,
                             exceptionType));
         }
+        // Ignoring provenance lets current, saved and preset copies of the same input match.
+        Map<String, Object> effectiveInput = input.parameters() == null
+                ? Map.of("types", inputTypes.stableName(), "data", input.data())
+                : Map.of("types", inputTypes.stableName(), "data", input.data(),
+                        "parameters", input.parameters());
         return new ClientExecutionRecord(
-                moduleId, operationId, fingerprint.fingerprint(input), effectiveResult, recording,
+                moduleId, operationId, fingerprint.fingerprint(effectiveInput), input, effectiveResult, recording,
                 executionAnchors, visualFrameCount);
     }
 

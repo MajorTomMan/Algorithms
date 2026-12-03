@@ -5,6 +5,7 @@ import com.majortom.algorithms.core.logging.LogEvent;
 import com.majortom.algorithms.core.runtime.EventEnvelope;
 import com.majortom.algorithms.core.snapshot.StructureSnapshot;
 import com.majortom.algorithms.visualization.international.I18N;
+import com.majortom.algorithms.visualization.structure.AlgorithmInputSource;
 import com.majortom.algorithms.visualization.structure.StructureSnapshotSupport;
 import com.majortom.algorithms.visualization.structure.InMemoryStructureSnapshotStore;
 import com.majortom.algorithms.visualization.structure.SnapshotAlgorithmInputSupport;
@@ -162,14 +163,14 @@ final class SnapshotWorkspace {
         else selectedSnapshotIds.put(moduleId, snapshotId);
     }
 
-    void renderInputSource(String moduleId, boolean preset) {
+    void renderInputSource(String moduleId) {
         SnapshotAlgorithmInputSupport<?> support = inputSupport.get();
         boolean hasSaved = moduleId != null && !structureSnapshotStore.snapshots(moduleId).isEmpty();
         if (savedInputBtn != null) savedInputBtn.setDisable(!hasSaved || support == null);
         if (currentInputBtn != null) currentInputBtn.setDisable(support == null);
-        String snapshotId = support == null ? null : support.algorithmInputSnapshotId();
-        boolean current = !preset && support != null && snapshotId == null;
-        boolean saved = !preset && support != null && snapshotId != null;
+        AlgorithmInputSource source = support == null ? null : support.algorithmInputSource();
+        boolean current = source == AlgorithmInputSource.CURRENT;
+        boolean saved = source == AlgorithmInputSource.SAVED;
         if (currentInputBtn != null) {
             currentInputBtn.pseudoClassStateChanged(SELECTED, current);
             currentInputBtn.setText(inputSourceButtonText("label.workspace.algorithm.input.current_button", current));
